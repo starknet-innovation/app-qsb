@@ -159,6 +159,13 @@ keep for testing.
 Side-loading works on Nano S+, Stax, Flex and Apex P. Nano X does not accept
 side-loaded apps; its build is there for Speculos.
 
+Every commit on `main` is also built and tested by CI, which keeps each
+device's binaries for 90 days as a run artifact, `app-qsb-<commit>-<device>`
+(the "Build and test on Speculos" run of that commit, on the Actions tab). It
+holds `app-qsb.elf`, `app-qsb.apdu`, `app-qsb.hex`, `app-hash.txt` and
+`SHA256SUMS`, and installs the same way. These are untested on real devices
+and unsigned by any release.
+
 1. Download your device's archive and `SHA256SUMS` from the release, check the
    archive, and unpack it:
 

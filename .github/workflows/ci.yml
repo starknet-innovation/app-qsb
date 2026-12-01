@@ -70,6 +70,27 @@ jobs:
           source /opt/venv/bin/activate
           pip install -r tests/standalone/requirements.txt
           pytest tests/standalone --tb=short -v --device ${{ matrix.ragger }}
+      # Keep the tested binaries of every main commit (and manual runs); PR builds are not kept.
+      # app-hash.txt is the application hash the device shows at install.
+      - name: Collect binaries
+        if: github.event_name != 'pull_request'
+        run: |
+          out="dist/app-qsb-${GITHUB_SHA::7}-${{ matrix.device }}"
+          release="app/target/${{ matrix.device }}/release"
+          mkdir -p "$out"
+          cp "$release/app-qsb" "$out/app-qsb.elf"
+          cp "$release/app-qsb.apdu" "$release/app-qsb.hex" "$out/"
+          cp "$release/app-qsb.sha256" "$out/app-hash.txt"
+          echo "$GITHUB_SHA" > "$out/commit.txt"
+          (cd "$out" && sha256sum app-qsb.elf app-qsb.apdu app-qsb.hex > SHA256SUMS)
+          echo "ARTIFACT=$(basename "$out")" >> "$GITHUB_ENV"
+      - name: Upload binaries
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: dist/${{ env.ARTIFACT }}
+          if-no-files-found: error
 
   guidelines:
     name: Ledger guideline checks
