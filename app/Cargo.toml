@@ -1,5 +1,5 @@
 [package]
-name = "app-pqb"
+name = "app-qsb"
 version = "0.2.0"
 authors = ["Starknet Foundation"]
 edition = "2021"
@@ -25,12 +25,12 @@ flags = "0"
 # BIP 85, BIP 39 application, English, 24 words: every vault seed derives from
 # m/83696968'/39'/0'/24'/v'. Nothing else: no account key, no SLIP-21 label.
 path = ["83696968'/39'/0'/24'"]
-name = "PQB"
-nanosplus = { icon = "icons/pqb_14x14.gif" }
-nanox = { icon = "icons/pqb_14x14.gif" }
-stax = { icon = "icons/pqb_32x32.gif" }
-flex = { icon = "icons/pqb_40x40.gif" }
-apex_p = { icon = "icons/pqb_32x32.png" }
+name = "QSB"
+nanosplus = { icon = "icons/qsb_14x14.gif" }
+nanox = { icon = "icons/qsb_14x14.gif" }
+stax = { icon = "icons/qsb_32x32.gif" }
+flex = { icon = "icons/qsb_40x40.gif" }
+apex_p = { icon = "icons/qsb_32x32.png" }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("apex_p", "stax", "flex", "nanox", "nanosplus"))'] }

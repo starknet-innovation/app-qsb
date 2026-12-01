@@ -21,7 +21,7 @@ def test_version(backend):
 
 
 def test_app_name(backend):
-    assert PqbCommandSender(backend).get_app_name() == "PQB"
+    assert PqbCommandSender(backend).get_app_name() == "QSB"
 
 
 def test_app_mainmenu(device, navigator, test_name, default_screenshot_path):

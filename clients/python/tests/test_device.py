@@ -1,4 +1,4 @@
-"""pqb vaults held by the PQB Ledger app (pqb_ledger).
+"""pqb vaults held by the QSB Ledger app (pqb_ledger).
 
 A device-held vault must be indistinguishable from the same vault built from its seed: the same
 script, the same solver packets, and, given the same grind result, the same scriptSig. These tests
@@ -193,7 +193,7 @@ SPECULOS_MNEMONIC = ('glory promote mansion idle axis finger extra february unco
                      'raise skin')
 
 
-@unittest.skipUnless(SPECULOS, 'set PQB_SPECULOS to a Speculos API URL running the PQB app')
+@unittest.skipUnless(SPECULOS, 'set PQB_SPECULOS to a Speculos API URL running the QSB app')
 class TestRealApp(unittest.TestCase):
     """Read-only checks against the real app: its derivation is pqb's."""
 

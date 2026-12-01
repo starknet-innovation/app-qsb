@@ -1,4 +1,4 @@
-//! Device-independent logic of the PQB Ledger app.
+//! Device-independent logic of the QSB Ledger app.
 //!
 //! Everything that decides what the user sees, what gets signed and which
 //! secrets may be released lives here, so it can be tested on a host: the

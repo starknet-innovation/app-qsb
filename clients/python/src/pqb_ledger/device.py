@@ -1,4 +1,4 @@
-"""The PQB Ledger app's APDU protocol (docs/apdu.md), for pqb.
+"""The QSB Ledger app's APDU protocol (docs/apdu.md), for pqb.
 
 The app derives every vault from the device's own seed (BIP 85, then the BIP "PQB Wallet Secret
 Management" profile `PQB-v1`, which is pqb's construction `v1`), so the secrets never exist on
@@ -45,7 +45,7 @@ STATUS = {
     0x6A95: 'no trustworthy history for this seed on the device',
     0x6A96: 'no room for another record on the device',
     0x6A97: 'menu points not authorized for this vault',
-    0x6D00: 'unknown instruction (is the PQB app open?)', 0x6E00: 'wrong CLA',
+    0x6D00: 'unknown instruction (is the QSB app open?)', 0x6E00: 'wrong CLA',
     0xB001: 'command out of order', 0xB003: 'transaction could not be parsed',
     0xB004: 'previous transaction does not match the outpoint',
     0xB005: "an input does not spend the vault's deposit address",
@@ -186,7 +186,7 @@ def disclosure_digest(round0, round1, picks, binding):
 
 # ---------------------------------------------------------------------------------- the app
 class PqbDevice:
-    """The PQB Ledger app's commands. Every response is checked for shape here; its meaning
+    """The QSB Ledger app's commands. Every response is checked for shape here; its meaning
     (commitments against the script, a disclosure against the commitments) is checked by the
     callers in lock.py and spend.py."""
 
@@ -218,8 +218,8 @@ class PqbDevice:
 
     def check_app(self):
         name, (_, profile) = self.app_name(), self.version()
-        if name != 'PQB' or profile != PROFILE.decode():
-            raise PqbError('the device runs %r with profile %r, not the PQB app (%s)'
+        if name != 'QSB' or profile != PROFILE.decode():
+            raise PqbError('the device runs %r with profile %r, not the QSB app (%s)'
                            % (name, profile, PROFILE.decode()))
 
     def commitments(self, v):

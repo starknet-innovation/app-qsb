@@ -1,6 +1,6 @@
-# PQB Ledger app
+# QSB Ledger app
 
-A Ledger device app, in Rust, that holds the signing secrets of
+QSB is a Ledger device app, in Rust, that holds the signing secrets of
 [PQB](https://github.com/fireblocks-labs/pqb) (Post-Quantum Bitcoin) vaults, as
 specified by the BIP draft "PQB Vault Secret Management" (profile `PQB-v1`).
 
@@ -167,7 +167,7 @@ side-loaded apps; its build is there for Speculos.
    ```
 
    ```bash
-   tar -xzf pqb-0.2.0-flex.tar.gz && cd pqb-0.2.0-flex
+   tar -xzf qsb-<version>-flex.tar.gz && cd qsb-<version>-flex
    ```
 
 2. Install Ledger's loader (Python 3) and udev rules on Linux, as described in
@@ -181,14 +181,17 @@ side-loaded apps; its build is there for Speculos.
    Then load the app:
 
    ```bash
-   python3 -m ledgerblue.runScript --scp --fileName app-pqb.apdu --elfFile app-pqb.elf
+   python3 -m ledgerblue.runScript --scp --fileName app-qsb.apdu --elfFile app-qsb.elf
    ```
+
+   Release 0.2.0 predates the rename: its archive is `pqb-0.2.0-<device>` and
+   its files are `app-pqb.apdu` and `app-pqb.elf`.
 
 4. Approve the install on the device. If it shows an identifier (the
    application hash), check it against `app-hash.txt` and the release notes
    first.
 
-To remove it, use `ledgerctl delete PQB` from
+To remove it, use `ledgerctl delete QSB` (`ledgerctl delete PQB` for 0.2.0) from
 [ledgerctl](https://github.com/LedgerHQ/ledgerctl).
 
 **Reinstalling or updating the app erases its records.** Ledger clears an app's
@@ -202,11 +205,11 @@ you update.
 With Docker and Ledger's builder image:
 
 ```bash
-docker run --rm -v "$(pwd -P):/app" -w /app/app ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools:latest cargo ledger build nanosplus
+docker run --rm -v "$(pwd -P):/app" -w /app/app ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools@sha256:96fff93c04aa73e97588e1616d4162bed7c12b643b429e4c34ec90494a81695b cargo ledger build nanosplus
 ```
 
 Devices: `nanosplus`, `nanox`, `stax`, `flex`, `apex_p`. The binary is in
-`app/target/<device>/release/app-pqb`.
+`app/target/<device>/release/app-qsb`.
 
 ## Test
 
@@ -221,7 +224,7 @@ Functional tests on Speculos, after building every device (or one with
 `--device nanosp`), from a git checkout:
 
 ```bash
-docker run --rm -v "$(pwd -P):/app" -w /app ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools:latest bash -c "pip install --break-system-packages -r tests/standalone/requirements.txt && python3 -m pytest tests/standalone --tb=short --device all"
+docker run --rm -v "$(pwd -P):/app" -w /app ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools@sha256:96fff93c04aa73e97588e1616d4162bed7c12b643b429e4c34ec90494a81695b bash -c "pip install --break-system-packages -r tests/standalone/requirements.txt && python3 -m pytest tests/standalone --tb=short --device all"
 ```
 
 The image's Python is system-managed (PEP 668), hence
@@ -240,7 +243,7 @@ cd clients/js && npm ci && npm test
 ```
 
 ```bash
-docker run -d --rm --name pqb-speculos -p 5055:5000 -v "$(pwd -P):/app" ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools:latest speculos --model nanosp --display headless --api-port 5000 /app/app/target/nanosplus/release/app-pqb
+docker run -d --rm --name qsb-speculos -p 5055:5000 -v "$(pwd -P):/app" ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools@sha256:96fff93c04aa73e97588e1616d4162bed7c12b643b429e4c34ec90494a81695b speculos --model nanosp --display headless --api-port 5000 /app/app/target/nanosplus/release/app-qsb
 ```
 
 ```bash

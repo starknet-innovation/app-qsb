@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The app is named `QSB` again (device name, GET_APP_NAME, the `app-qsb`
+  crate and binaries); the protocol it implements stays PQB (`PQB-v1`).
+  Clients check for `QSB`. Installing it alongside 0.2.0 leaves the old `PQB`
+  app in place: delete it with `ledgerctl delete PQB`.
 - SIGN_IN (`0x31`): signs the QSB sign-in challenge with BIP-322 as a vault's
   deposit address, so that address can sign in to qsb-app. Template only, as in
   0.1.0, but keyed by vault instead of BIP-32 path; the review shows the origin,

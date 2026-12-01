@@ -1,4 +1,4 @@
-"""pqb vaults whose secrets the PQB Ledger app holds. See adapter.py and the README."""
+"""pqb vaults whose secrets the QSB Ledger app holds. See adapter.py and the README."""
 from .adapter import (PQB_COMMIT, PQB_VERSION, DeviceLock, assemble_spend, check_pqb,
                       lock_from_device, solver_stages, unsigned_tx)
 from .device import (Disclosure, DeviceError, LedgercommTransport, PqbDevice,

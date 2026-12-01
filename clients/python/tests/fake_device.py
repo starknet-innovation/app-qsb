@@ -1,4 +1,4 @@
-"""An in-process stand-in for the PQB Ledger app, for the device tests.
+"""An in-process stand-in for the QSB Ledger app, for the device tests.
 
 It speaks the app's APDU protocol (docs/apdu.md of the app) for one seed, from pqb's own build of
 that seed: it holds the secrets a real device would, and releases them the way the app does
@@ -65,7 +65,7 @@ class FakeDevice:
         if ins == 0x03:
             return bytes([0, 2, 0]) + b'PQB-v1'
         if ins == 0x04:
-            return b'PQB'
+            return b'QSB'
         if ins == 0x10:
             _, lock = self._lock(data)
             start, count = data[4], data[5]
