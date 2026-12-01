@@ -159,6 +159,13 @@ keep for testing.
 Side-loading works on Nano S+, Stax, Flex and Apex P. Nano X does not accept
 side-loaded apps; its build is there for Speculos.
 
+Every commit on `main` is also built and tested by CI, which keeps each
+device's binaries for 90 days as a run artifact, `app-qsb-<commit>-<device>`
+(the "Build and test on Speculos" run of that commit, on the Actions tab). It
+holds `app-qsb.elf`, `app-qsb.apdu`, `app-qsb.hex`, `app-hash.txt` and
+`SHA256SUMS`, and installs the same way. These are untested on real devices
+and unsigned by any release.
+
 1. Download your device's archive and `SHA256SUMS` from the release, check the
    archive, and unpack it:
 
@@ -273,6 +280,21 @@ python3 tools/pqb_template.py /path/to/pqb
 On GitHub, [`ci.yml`](.github/workflows/ci.yml) runs the device builds and
 Speculos tests in the builder image on every push, and
 [`host_tests.yml`](.github/workflows/host_tests.yml) the host tests.
+
+## Release
+
+1. Bump `version` in `app/Cargo.toml` (and `app/Cargo.lock`), and turn the
+   changelog's "Unreleased" heading into `## X.Y.Z (date)`. Merge that to `main`.
+2. Tag the merge commit and push the tag:
+
+   ```bash
+   git tag vX.Y.Z && git push origin vX.Y.Z
+   ```
+
+3. The Release workflow checks the tag against `Cargo.toml` and the changelog,
+   builds and tests every device, and creates a draft pre-release with one
+   archive per device, `SHA256SUMS` and the application hashes. Review the draft
+   on the Releases page and publish it.
 
 ## Open questions before a Ledger submission
 
