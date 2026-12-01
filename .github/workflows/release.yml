@@ -45,7 +45,9 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME does not match app/Cargo.toml version $cargo_version"
             exit 1
           fi
-          grep -q "^## $version\b" CHANGELOG.md || { echo "::error::CHANGELOG.md has no '## $version' section"; exit 1; }
+          # Compare the heading's version as text, not as a regex (dots would match anything).
+          awk -v v="$version" '$1 == "##" && $2 == v { found = 1 } END { exit !found }' CHANGELOG.md \
+            || { echo "::error::CHANGELOG.md has no '## $version' section"; exit 1; }
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - name: Build
         working-directory: app
@@ -96,7 +98,7 @@ jobs:
             echo '> **Unaudited research software, not reviewed or approved by Ledger.** It runs on Bitcoin mainnet. Install these builds only on a device you use for testing, through developer side-loading. Do not hold funds you cannot afford to lose.'
             echo
             # The CHANGELOG section for this version, without its heading.
-            awk -v v="$version" '$0 ~ "^## "v"( |$)" {on=1; next} /^## / {on=0} on' ../CHANGELOG.md
+            awk -v v="$version" '$1 == "##" && $2 == v { on = 1; next } /^## / { on = 0 } on' ../CHANGELOG.md
             echo
             echo '### Assets'
             echo 'One archive per device. Each holds `app-qsb.elf`, `app-qsb.hex`, `app-qsb.apdu`, and `app-hash.txt` (the Ledger application hash, shown by the device at install). `SHA256SUMS` covers the archives.'
@@ -111,6 +113,14 @@ jobs:
             echo
             echo "Built from tag \`$GITHUB_REF_NAME\` (\`${GITHUB_SHA::7}\`) with \`cargo ledger build <device>\` in the builder image pinned in \`.github/workflows/release.yml\`."
           } > notes.md
+          # The tag must still name the commit these binaries were built from: it may have
+          # been moved or deleted while the builds ran. (^{} peels an annotated tag.)
+          tagged=$(git ls-remote origin "refs/tags/$GITHUB_REF_NAME^{}" | cut -f1)
+          [ -n "$tagged" ] || tagged=$(git ls-remote origin "refs/tags/$GITHUB_REF_NAME" | cut -f1)
+          if [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME now points at '${tagged:-nothing}', not the built commit $GITHUB_SHA"
+            exit 1
+          fi
           gh release create "$GITHUB_REF_NAME" qsb-*.tar.gz SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --draft --prerelease \
+            --repo "$GITHUB_REPOSITORY" --draft --prerelease --verify-tag \
             --title "QSB Ledger app $version" --notes-file notes.md
