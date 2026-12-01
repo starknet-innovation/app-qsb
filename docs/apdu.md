@@ -1,4 +1,4 @@
-# PQB app APDU protocol
+# QSB app APDU protocol
 
 All commands use `CLA = 0xE0`. Integers are big-endian unless marked LE. A
 vault is named by its index `v` (4 bytes, below 2^31). The app serves Bitcoin
@@ -52,7 +52,7 @@ Response: `major (1) || minor (1) || patch (1) || "PQB-v1"`.
 
 ## GET_APP_NAME
 
-Response: the ASCII app name, `PQB`.
+Response: the ASCII app name, `QSB`.
 
 ## GET_COMMITMENTS
 

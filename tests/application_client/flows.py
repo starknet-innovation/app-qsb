@@ -1,4 +1,4 @@
-"""Screen navigation for the PQB app's reviews, on Nano (buttons) and touch screens.
+"""Screen navigation for the QSB app's reviews, on Nano (buttons) and touch screens.
 
 Each helper takes an optional `(test_name, path)` pair: given one, it compares
 the screens it goes through with the golden snapshots.

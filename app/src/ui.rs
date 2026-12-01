@@ -24,25 +24,25 @@ use crate::crypto::DeviceHashes;
 use crate::AppSW;
 
 #[cfg(target_os = "apex_p")]
-const PQB: NbglGlyph = NbglGlyph::from_include(include_gif!("glyphs/pqb_48x48.png", NBGL));
+const QSB: NbglGlyph = NbglGlyph::from_include(include_gif!("glyphs/qsb_48x48.png", NBGL));
 #[cfg(any(target_os = "stax", target_os = "flex"))]
-const PQB: NbglGlyph = NbglGlyph::from_include(include_gif!("glyphs/pqb_64x64.gif", NBGL));
+const QSB: NbglGlyph = NbglGlyph::from_include(include_gif!("glyphs/qsb_64x64.gif", NBGL));
 #[cfg(any(target_os = "nanosplus", target_os = "nanox"))]
-const PQB: NbglGlyph = NbglGlyph::from_include(include_gif!("glyphs/home_nano_nbgl.png", NBGL));
+const QSB: NbglGlyph = NbglGlyph::from_include(include_gif!("glyphs/home_nano_nbgl.png", NBGL));
 
 #[cfg(any(target_os = "nanosplus", target_os = "nanox"))]
-const PQB_SMALL: NbglGlyph = NbglGlyph::from_include(include_gif!("icons/pqb_14x14.gif", NBGL));
+const QSB_SMALL: NbglGlyph = NbglGlyph::from_include(include_gif!("icons/qsb_14x14.gif", NBGL));
 #[cfg(not(any(target_os = "nanosplus", target_os = "nanox")))]
-const PQB_SMALL: NbglGlyph = PQB;
+const QSB_SMALL: NbglGlyph = QSB;
 
 const NETWORK: &str = "Bitcoin mainnet";
 const HIGH_FEES: &str = "Fees are above 10%\nof the amount";
 
 pub fn home() -> NbglHomeAndSettings {
     NbglHomeAndSettings::new()
-        .glyph(&PQB)
+        .glyph(&QSB)
         .tagline("Post-quantum Bitcoin\nvault secrets")
-        .infos("PQB", env!("CARGO_PKG_VERSION"), env!("CARGO_PKG_AUTHORS"))
+        .infos("QSB", env!("CARGO_PKG_VERSION"), env!("CARGO_PKG_AUTHORS"))
 }
 
 fn fingerprint_str(root: &[u8; 32]) -> String {
@@ -56,7 +56,7 @@ fn intent(title: &str, subtitle: &str) -> NbglPageContent {
         title,
         subtitle,
         "",
-        Some(&PQB_SMALL),
+        Some(&QSB_SMALL),
         false,
         CenteredInfoStyle::LargeCaseBoldInfo,
         0,
@@ -65,7 +65,7 @@ fn intent(title: &str, subtitle: &str) -> NbglPageContent {
     let info = CenteredInfo::new(
         title,
         subtitle,
-        Some(&PQB_SMALL),
+        Some(&QSB_SMALL),
         false,
         CenteredInfoStyle::BoldText1Info,
     );
@@ -80,7 +80,7 @@ fn hold(text: &str, touch: &str, nano: &str) -> NbglPageContent {
         let _ = nano;
         NbglPageContent::InfoLongPress(ledger_device_sdk::nbgl::InfoLongPress::new(
             text,
-            Some(&PQB_SMALL),
+            Some(&QSB_SMALL),
             touch,
             TuneIndex::Success,
         ))
@@ -90,7 +90,7 @@ fn hold(text: &str, touch: &str, nano: &str) -> NbglPageContent {
         let _ = touch;
         NbglPageContent::InfoButton(InfoButton::new(
             text,
-            Some(&PQB_SMALL),
+            Some(&QSB_SMALL),
             nano,
             TuneIndex::Success,
         ))
@@ -156,7 +156,7 @@ pub fn verify_vault(comm: &mut Comm, v: u32, root: &[u8; 32], status: u8, funded
         .add_content(tag_values(&fields))
         .add_content(NbglPageContent::InfoButton(InfoButton::new(
             "Same fingerprint\nin your records?",
-            Some(&PQB_SMALL),
+            Some(&QSB_SMALL),
             "OK",
             TuneIndex::Success,
         )))
@@ -166,7 +166,7 @@ pub fn verify_vault(comm: &mut Comm, v: u32, root: &[u8; 32], status: u8, funded
 /// The first allocation on a seed: has it ever held PQB vaults? `true` for a
 /// first use. All in the message: Nano shows only a choice's first text.
 pub fn first_use(comm: &mut Comm) -> bool {
-    NbglChoice::new().glyph(&PQB_SMALL).show(
+    NbglChoice::new().glyph(&QSB_SMALL).show(
         comm,
         "First PQB vault\non this seed?",
         "Answer no if it ever held PQB vaults, on any device or app install",
@@ -178,7 +178,7 @@ pub fn first_use(comm: &mut Comm) -> bool {
 /// A seed with unknown history can't allocate: say so.
 pub fn no_history(comm: &mut Comm) {
     let _ = NbglAction::new()
-        .glyph(&PQB_SMALL)
+        .glyph(&QSB_SMALL)
         .message("No safe history\nUse a new\npassphrase")
         .action_text("Back")
         .show(comm);
@@ -216,7 +216,7 @@ pub fn allocate(comm: &mut Comm, v: u32, root: &[u8; 32]) -> bool {
         .add_content(tag_values(&fields))
         .add_content(NbglPageContent::InfoButton(InfoButton::new(
             "Create this vault?",
-            Some(&PQB_SMALL),
+            Some(&QSB_SMALL),
             "Create",
             TuneIndex::Success,
         )))
@@ -227,7 +227,7 @@ pub fn allocate(comm: &mut Comm, v: u32, root: &[u8; 32]) -> bool {
 pub fn retire(comm: &mut Comm, v: u32) -> bool {
     let question = format!("Retire vault #{}?\nIt can never\ndisclose again", v);
     NbglChoice::new()
-        .glyph(&PQB_SMALL)
+        .glyph(&QSB_SMALL)
         .show(comm, &question, "", "Retire", "Cancel")
 }
 
@@ -245,7 +245,7 @@ pub fn verify_deposit_address(comm: &mut Comm, v: u32, address: &str) -> bool {
         },
     ];
     NbglAddressReview::new()
-        .glyph(&PQB_SMALL)
+        .glyph(&QSB_SMALL)
         .review_title("Verify PQB\ndeposit address")
         .set_tag_value_list(&details)
         .show(comm, address)
@@ -291,7 +291,7 @@ pub fn review_sign_in(
             "",
             "Sign message\nto sign in to QSB",
         )
-        .glyph(&PQB_SMALL)
+        .glyph(&QSB_SMALL)
         .show(comm, &fields)
 }
 
@@ -348,7 +348,7 @@ pub fn review_deposit(
     Ok(NbglReview::new()
         .tx_type(TransactionType::Transaction)
         .titles(&title, "", &finish)
-        .glyph(&PQB_SMALL)
+        .glyph(&QSB_SMALL)
         .show(comm, &fields))
 }
 
@@ -434,7 +434,7 @@ pub fn review_withdrawal(
 pub fn conflict(comm: &mut Comm, v: u32) {
     let message = format!("Vault #{} already\nused for another\nwithdrawal", v);
     let _ = NbglAction::new()
-        .glyph(&PQB_SMALL)
+        .glyph(&QSB_SMALL)
         .message(&message)
         .action_text("Back")
         .show(comm);
@@ -443,7 +443,7 @@ pub fn conflict(comm: &mut Comm, v: u32) {
 /// MENU_POINTS authorization for vault `v`.
 pub fn authorize_menu_points(comm: &mut Comm, v: u32) -> bool {
     let question = format!("Export solver data\nfor vault #{}?", v);
-    NbglChoice::new().glyph(&PQB_SMALL).show(
+    NbglChoice::new().glyph(&QSB_SMALL).show(
         comm,
         &question,
         "Keep it private to your solver",

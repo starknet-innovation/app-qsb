@@ -334,7 +334,7 @@ fn handle<'a>(
         Instruction::GetVersion => vault::get_version(command),
         Instruction::GetAppName => {
             let mut response = command.into_response();
-            response.append(b"PQB")?;
+            response.append(b"QSB")?;
             Ok(response)
         }
         Instruction::GetCommitments => vault::get_commitments(command),

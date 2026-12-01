@@ -42,7 +42,7 @@ test("version, name and state", { skip: !API }, async () => {
   const { version, profile } = await app.getVersion();
   assert.match(version, /^\d+\.\d+\.\d+$/);
   assert.equal(profile, "PQB-v1");
-  assert.equal(await app.getAppName(), "PQB");
+  assert.equal(await app.getAppName(), "QSB");
   const state = await app.getState();
   assert.equal(hex(state.walletId), WALLET_ID);
   assert.ok([0, 1, 2].includes(state.namespace));

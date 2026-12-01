@@ -1,4 +1,4 @@
-"""APDU client for the PQB app (docs/apdu.md), for the Ragger tests."""
+"""APDU client for the QSB app (docs/apdu.md), for the Ragger tests."""
 
 import struct
 from collections.abc import Generator

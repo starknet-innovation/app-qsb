@@ -1,4 +1,4 @@
-"""pqb vaults whose secrets the PQB Ledger app holds.
+"""pqb vaults whose secrets the QSB Ledger app holds.
 
 pqb builds a vault from its 32-byte seed. The app keeps that seed on the device, so these functions
 build the same pqb objects from what the device exports, without changing pqb:
@@ -49,7 +49,7 @@ _checked = {}
 def _shell(config):
     if config.version not in _checked:
         if config.version != PQB_VERSION:
-            raise VaultError('the PQB Ledger app derives construction %s, not %s'
+            raise VaultError('the QSB Ledger app derives construction %s, not %s'
                              % (PQB_VERSION, config.version))
         shell = Lock.build(config, STRUCTURE_SEED)
         if hashlib.sha256(shell.script).hexdigest() != STRUCTURE_SHA256:

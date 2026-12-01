@@ -2,7 +2,7 @@
 name = "pqb-core"
 version = "0.1.0"
 edition = "2021"
-description = "Device-independent logic of the PQB Ledger app: the PQB-v1 derivation profile, the vault script template, streaming transaction parsing, persistent allocation and disclosure records, and the deposit and withdrawal state machines."
+description = "Device-independent logic of the QSB Ledger app: the PQB-v1 derivation profile, the vault script template, streaming transaction parsing, persistent allocation and disclosure records, and the deposit and withdrawal state machines."
 license = "Apache-2.0"
 publish = false
 
