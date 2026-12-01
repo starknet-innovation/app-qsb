@@ -281,6 +281,21 @@ On GitHub, [`ci.yml`](.github/workflows/ci.yml) runs the device builds and
 Speculos tests in the builder image on every push, and
 [`host_tests.yml`](.github/workflows/host_tests.yml) the host tests.
 
+## Release
+
+1. Bump `version` in `app/Cargo.toml` (and `app/Cargo.lock`), and turn the
+   changelog's "Unreleased" heading into `## X.Y.Z (date)`. Merge that to `main`.
+2. Tag the merge commit and push the tag:
+
+   ```bash
+   git tag vX.Y.Z && git push origin vX.Y.Z
+   ```
+
+3. The Release workflow checks the tag against `Cargo.toml` and the changelog,
+   builds and tests every device, and creates a draft pre-release with one
+   archive per device, `SHA256SUMS` and the application hashes. Review the draft
+   on the Releases page and publish it.
+
 ## Open questions before a Ledger submission
 
 - **The BIP 85 path.** The app declares `83696968'/39'/0'/24'`, the BIP 85

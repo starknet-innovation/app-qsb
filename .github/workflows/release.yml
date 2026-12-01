@@ -1,0 +1,116 @@
+name: Release
+
+# Pushing a tag vX.Y.Z builds and tests every device in Ledger's builder image
+# (pinned as in ci.yml), packages one archive per device, and creates a DRAFT
+# pre-release with the archives, SHA256SUMS and the application hashes. A person
+# reviews the draft and publishes it.
+#
+# The tag must match app/Cargo.toml's version, and CHANGELOG.md must have a
+# "## X.Y.Z" section: its text becomes the release notes.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build and test (${{ matrix.device }})
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools@sha256:96fff93c04aa73e97588e1616d4162bed7c12b643b429e4c34ec90494a81695b
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { device: nanosplus, ragger: nanosp }
+          - { device: nanox, ragger: nanox }
+          - { device: stax, ragger: stax }
+          - { device: flex, ragger: flex }
+          - { device: apex_p, ragger: apex_p }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag against Cargo.toml and CHANGELOG.md
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' app/Cargo.toml | head -1)
+          if [ "$version" != "$cargo_version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match app/Cargo.toml version $cargo_version"
+            exit 1
+          fi
+          grep -q "^## $version\b" CHANGELOG.md || { echo "::error::CHANGELOG.md has no '## $version' section"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Build
+        working-directory: app
+        run: cargo ledger build ${{ matrix.device }}
+      - name: Functional tests on Speculos
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          source /opt/venv/bin/activate
+          pip install -r tests/standalone/requirements.txt
+          pytest tests/standalone --tb=short -v --device ${{ matrix.ragger }}
+      - name: Package
+        run: |
+          name="qsb-${VERSION}-${{ matrix.device }}"
+          release="app/target/${{ matrix.device }}/release"
+          mkdir -p "dist/$name"
+          cp "$release/app-qsb" "dist/$name/app-qsb.elf"
+          cp "$release/app-qsb.apdu" "$release/app-qsb.hex" "dist/$name/"
+          cp "$release/app-qsb.sha256" "dist/$name/app-hash.txt"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.device }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Draft the release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums, notes and draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          cd dist
+          sha256sum qsb-*.tar.gz > SHA256SUMS
+          {
+            echo '> [!WARNING]'
+            echo '> **Unaudited research software, not reviewed or approved by Ledger.** It runs on Bitcoin mainnet. Install these builds only on a device you use for testing, through developer side-loading. Do not hold funds you cannot afford to lose.'
+            echo
+            # The CHANGELOG section for this version, without its heading.
+            awk -v v="$version" '$0 ~ "^## "v"( |$)" {on=1; next} /^## / {on=0} on' ../CHANGELOG.md
+            echo
+            echo '### Assets'
+            echo 'One archive per device. Each holds `app-qsb.elf`, `app-qsb.hex`, `app-qsb.apdu`, and `app-hash.txt` (the Ledger application hash, shown by the device at install). `SHA256SUMS` covers the archives.'
+            echo
+            echo '| Device | Application hash |'
+            echo '| --- | --- |'
+            for d in nanosplus:"Nano S+" nanox:"Nano X" stax:Stax flex:Flex apex_p:"Apex P"; do
+              dev="${d%%:*}"; label="${d#*:}"
+              hash=$(tar -xzOf "qsb-${version}-${dev}.tar.gz" "qsb-${version}-${dev}/app-hash.txt" | tr -d '[:space:]')
+              echo "| $label | \`$hash\` |"
+            done
+            echo
+            echo "Built from tag \`$GITHUB_REF_NAME\` (\`${GITHUB_SHA::7}\`) with \`cargo ledger build <device>\` in the builder image pinned in \`.github/workflows/release.yml\`."
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" qsb-*.tar.gz SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --draft --prerelease \
+            --title "QSB Ledger app $version" --notes-file notes.md
