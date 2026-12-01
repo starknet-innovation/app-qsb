@@ -5,6 +5,11 @@ name: Build and test on Speculos
 # builder image. This does what Ledger's reusable workflows do, without calling
 # LedgerHQ/ledger-app-workflows, which the organization's Actions policy doesn't
 # allow (see the note in build_and_functional_tests.yml).
+#
+# The image is pinned by digest. The build of 2026-11-30 ships a cargo nightly
+# whose build-script directory layout (target/<device>/release/build/<crate>/<hash>/out)
+# breaks ledger_device_sdk 1.42's way of finding the app root, so every build fails
+# with "icons/... does not exist". Move the pin forward once the SDK handles it.
 
 on:
   workflow_dispatch:
@@ -25,7 +30,7 @@ jobs:
     name: Format and clippy
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools:latest
+      image: ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools@sha256:96fff93c04aa73e97588e1616d4162bed7c12b643b429e4c34ec90494a81695b
     steps:
       - uses: actions/checkout@v4
       - name: cargo fmt
@@ -42,7 +47,7 @@ jobs:
     name: Build and test (${{ matrix.device }})
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools:latest
+      image: ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools@sha256:96fff93c04aa73e97588e1616d4162bed7c12b643b429e4c34ec90494a81695b
     strategy:
       fail-fast: false
       matrix:
@@ -70,7 +75,7 @@ jobs:
     name: Ledger guideline checks
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools:latest
+      image: ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools@sha256:96fff93c04aa73e97588e1616d4162bed7c12b643b429e4c34ec90494a81695b
     steps:
       - uses: actions/checkout@v4
       # The enforcer's app_load_params check is left out: it fails until the app
