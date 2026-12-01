@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-01)
 
 - The app is named `QSB` again (device name, GET_APP_NAME, the `app-qsb`
   crate and binaries); the protocol it implements stays PQB (`PQB-v1`).
