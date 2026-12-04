@@ -103,6 +103,9 @@ class DeviceLock(Lock):
         if network != 'main':
             raise VaultError('a device-held vault is a mainnet vault; refusing to fund it on %r'
                              % network)
+        if not self.device.capabilities() & 0x01:
+            raise VaultError('this QSB app lacks stored vault identity checks; update it '
+                             'before funding')
         # A script can be read for any index, including one the device never allocated or has
         # already disclosed. Recheck at the point of funding: the state may have changed since
         # lock_from_device built this lock, and the user must see the vault and its status.

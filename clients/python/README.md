@@ -33,6 +33,8 @@ unallocated or already used, because that is useful for recovery. Call
 the device and refuses unless the device still reports the same script, an
 allocated vault and no recorded funding. This check does not establish that the
 script has never been paid on chain; the funding wallet must check that too.
+Funding also requires firmware that advertises the stored vault identity check;
+older builds with the same version number are refused.
 
 ## Test
 

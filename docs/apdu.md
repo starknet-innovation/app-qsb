@@ -10,6 +10,7 @@ construction version `v1` (see the README).
 | ------ | ----------------------------------------------- | ------------------------------------ | ------ |
 | `0x03` | [GET_VERSION](#get_version)                     | `0x00`                               | `0x00` |
 | `0x04` | [GET_APP_NAME](#get_app_name)                   | `0x00`                               | `0x00` |
+| `0x05` | [GET_CAPABILITIES](#get_capabilities)           | `0x00`                               | `0x00` |
 | `0x10` | [GET_COMMITMENTS](#get_commitments)             | `0x00`                               | `0x00` |
 | `0x11` | [GET_VAULT](#get_vault)                         | `0x00` silent, `0x01` show on device | `0x00` |
 | `0x12` | [GET_SCRIPT](#get_script)                       | `0x00`                               | `0x00` |
@@ -53,6 +54,13 @@ Response: `major (1) || minor (1) || patch (1) || "PQB-v1"`.
 ## GET_APP_NAME
 
 Response: the ASCII app name, `QSB`.
+
+## GET_CAPABILITIES
+
+No data. Response: one feature byte. Bit `0x01` means GET_VAULT checks a
+stored record's root and script hash against seed-derived values before
+displaying or returning it. Funding clients must require this bit; older app
+builds return `0x6D00` and are unsafe to use for new funding.
 
 ## GET_COMMITMENTS
 
