@@ -38,7 +38,8 @@ def check(v: int, message: bytes, signature: bytes) -> None:
 
 
 def authorize_sign_in(device, navigator):
-    choose(device, navigator, True, ("Continue", "Cancel"))
+    choose(device, navigator, True, ("Continue", "Cancel"),
+           screen_change_before_first_instruction=False)
 
 
 def test_sign_in(backend, device, navigator, scenario_navigator, test_name):
