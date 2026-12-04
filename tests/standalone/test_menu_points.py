@@ -1,6 +1,8 @@
 """MENU_POINTS: the solver's points, after the user authorizes their export."""
 
 import pytest
+
+pytestmark = pytest.mark.usefixtures("public_export")
 from application_client import fixtures as fx
 from application_client import pqb
 from application_client.flows import EXPORT, choose, refused

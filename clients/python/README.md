@@ -18,6 +18,11 @@ this package needs GitHub access to it (your own credentials locally; in CI, a
 read-only token in the `PQB_REPO_TOKEN` secret, without which the job is
 skipped).
 
+**Vault data export.** On the first silent vault read, `PqbDevice` requests a
+ten-minute approval on the device and requests another if the grant expires.
+Call `dev.revoke_public_export()` to end the grant early. This approval is
+separate from solver menu point authorization.
+
 **Pinned pqb.** The adapter uses pqb internals (`Lock._res`, `Stage` fields, the
 vendored assembler's `cosig_sign`). `pyproject.toml` installs pqb at commit
 `82c7cba`, and `check_pqb()` refuses any pqb whose construction `v1` script

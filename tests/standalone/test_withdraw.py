@@ -8,6 +8,8 @@ over the legacy SIGHASH_ALL digest of the withdrawal, with the vault script.
 import dataclasses
 
 import pytest
+
+pytestmark = pytest.mark.usefixtures("public_export")
 from application_client import fixtures as fx
 from application_client.bitcoin import TxOut
 from application_client.flows import (

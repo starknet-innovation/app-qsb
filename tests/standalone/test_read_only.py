@@ -10,8 +10,9 @@ import pytest
 from application_client import fixtures as fx
 from application_client import pqb
 from application_client.bitcoin import sha256
-from application_client.flows import refused
+from application_client.flows import choose, generic_review, refused
 from application_client.pqb_command_sender import Errors, Ins, PqbCommandSender, Status, idx
+from ragger.error import ExceptionRAPDU
 
 # Speculos's default seed.
 WALLET_ID = bytes.fromhex("76d84aced6d909d41da0557e378886f3")
@@ -25,7 +26,7 @@ def test_reference_values():
 
 
 @pytest.mark.parametrize("v", [0, 5, 0x7FFFFFFF])
-def test_vault_matches_the_reference(backend, v):
+def test_vault_matches_the_reference(backend, v, public_export):
     client = PqbCommandSender(backend)
     commitments = client.all_commitments(v)
     assert len(commitments) == 154
@@ -45,7 +46,7 @@ def test_vault_matches_the_reference(backend, v):
     assert address.startswith("bc1q")
 
 
-def test_commitment_and_script_chunks(backend):
+def test_commitment_and_script_chunks(backend, public_export):
     client = PqbCommandSender(backend)
     # Any window of commitments, in root order.
     assert client.get_commitments(0, 150, 4) == list(fx.commitments(0)[150:154])
@@ -57,12 +58,52 @@ def test_commitment_and_script_chunks(backend):
     assert client.get_script_chunk(0, 1) == fx.script(0)[1:251]
 
 
-def test_state_of_a_fresh_device(backend):
+def test_state_of_a_fresh_device(backend, public_export):
     client = PqbCommandSender(backend)
     state = client.get_state()
     assert state.wallet_id == WALLET_ID
     assert (state.namespace, state.next_v, state.records, state.capacity) == (0, 0, 0, 32)
     refused(Errors.SW_INVALID_DATA, client.get_record, 0)
+
+
+def test_public_export_requires_approval_and_can_be_revoked(backend, device, navigator):
+    client = PqbCommandSender(backend)
+    protected = [
+        (Ins.GET_STATE, 0, b""), (Ins.GET_STATE, 1, b"\x00"),
+        (Ins.GET_VAULT, 0, idx(0)), (Ins.GET_DEPOSIT_ADDRESS, 0, idx(0)),
+        (Ins.GET_SCRIPT, 0, idx(0) + b"\x00\x00"),
+        (Ins.GET_COMMITMENTS, 0, idx(0) + b"\x00\x01"),
+    ]
+    for ins, p1, data in protected:
+        refused(Errors.SW_PUBLIC_EXPORT_UNAUTHORIZED, client.send, ins, p1, data)
+
+    # Per-vault review remains available without the broad export grant.
+    with client.get_vault_display(0):
+        generic_review(device, navigator, "OK", True)
+    assert client.unpack_vault(client.get_async_response().data).root == ROOT_0
+    backend.wait_for_home_screen()
+
+    with client.authorize_public_export():
+        choose(device, navigator, True, ("Share for 10 min", "Reject"))
+    backend.wait_for_home_screen()
+    assert client.get_state().wallet_id == WALLET_ID
+    client.revoke_public_export()
+    for ins, p1, data in protected:
+        refused(Errors.SW_PUBLIC_EXPORT_UNAUTHORIZED, client.send, ins, p1, data)
+
+
+def test_rejected_public_export_clears_an_existing_grant(backend, device, navigator):
+    client = PqbCommandSender(backend)
+    with client.authorize_public_export():
+        choose(device, navigator, True, ("Share for 10 min", "Reject"))
+    backend.wait_for_home_screen()
+    assert client.get_state().wallet_id == WALLET_ID
+    with pytest.raises(ExceptionRAPDU) as e:
+        with client.authorize_public_export():
+            choose(device, navigator, False, ("Share for 10 min", "Reject"))
+    assert e.value.status == Errors.SW_DENY
+    backend.wait_for_home_screen()
+    refused(Errors.SW_PUBLIC_EXPORT_UNAUTHORIZED, client.get_state)
 
 
 def test_read_only_refusals(backend):

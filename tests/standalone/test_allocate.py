@@ -1,6 +1,8 @@
 """ALLOCATE, the first-use question, and GET_VAULT on the device."""
 
 import pytest
+
+pytestmark = pytest.mark.usefixtures("public_export")
 from application_client import fixtures as fx
 from application_client.flows import FIRST_USE, allocate, choose, dismiss, generic_review, refused, sub
 from application_client.pqb_command_sender import Errors, PqbCommandSender, Status

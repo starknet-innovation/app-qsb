@@ -175,6 +175,17 @@ pub fn first_use(comm: &mut Comm) -> bool {
     )
 }
 
+/// Consent to export all vault inventory to the connected host for ten minutes.
+pub fn authorize_public_export(comm: &mut Comm) -> bool {
+    NbglChoice::new().glyph(&QSB_SMALL).show(
+        comm,
+        "Share ALL PQB vault\ndata with computer?",
+        "All vault addresses, scripts and records may be read for 10 minutes",
+        "Share for 10 min",
+        "Reject",
+    )
+}
+
 /// A seed with unknown history can't allocate: say so.
 pub fn no_history(comm: &mut Comm) {
     let _ = NbglAction::new()

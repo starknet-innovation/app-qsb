@@ -5,6 +5,8 @@ the app, with the deposit key from the reference.
 """
 
 import pytest
+
+pytestmark = pytest.mark.usefixtures("public_export")
 from application_client import fixtures as fx
 from application_client.bitcoin import TxOut, bip143_sighash, hash160, verify
 from application_client.flows import allocate, refused, sign_sweep
@@ -24,6 +26,7 @@ def test_deposit_address_display(backend, device, navigator, scenario_navigator,
     refused(Errors.SW_VAULT_STATE, client.send, 0x13, 1, b"\x00\x00\x00\x00")
     allocate(backend, device, navigator, first=True)
     refused(Errors.SW_VAULT_STATE, client.send, 0x13, 1, b"\x00\x00\x00\x01")
+    client.revoke_public_export()  # Individual address review works without broad export approval.
     with client.get_deposit_address_display(0):
         scenario_navigator.address_review_approve(test_name=test_name)
     pubkey, address = client.unpack_deposit_address(client.get_async_response().data)

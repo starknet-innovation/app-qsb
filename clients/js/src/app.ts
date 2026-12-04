@@ -27,6 +27,7 @@ export const INS = {
   GET_SCRIPT: 0x12,
   GET_DEPOSIT_ADDRESS: 0x13,
   GET_STATE: 0x14,
+  PUBLIC_EXPORT: 0x15,
   ALLOCATE: 0x20,
   RETIRE: 0x21,
   SIGN_DEPOSIT: 0x30,
@@ -61,6 +62,7 @@ export const STATUS = {
   NO_HISTORY: 0x6a95,
   NO_ROOM: 0x6a96,
   MENU_POINTS_UNAUTHORIZED: 0x6a97,
+  PUBLIC_EXPORT_UNAUTHORIZED: 0x6a98,
   UNKNOWN_INS: 0x6d00,
   WRONG_CLA: 0x6e00,
   OUT_OF_ORDER: 0xb001,
@@ -129,7 +131,33 @@ const checkVault = (v: number) => {
 
 /** Thin wrapper over the QSB app's APDUs. */
 export class PqbApp {
+  private publicExportApproved = false;
   constructor(private readonly transport: ApduTransport) {}
+
+  /** Ask on device to share vault addresses and records for ten minutes. */
+  async authorizePublicExport(): Promise<void> {
+    this.publicExportApproved = false;
+    await this.exchange(INS.PUBLIC_EXPORT, 0);
+    this.publicExportApproved = true;
+  }
+
+  /** Immediately close the public vault data export window. */
+  async revokePublicExport(): Promise<void> {
+    this.publicExportApproved = false;
+    await this.exchange(INS.PUBLIC_EXPORT, 1);
+  }
+
+  private async publicRead(ins: number, p1: number, data: Uint8Array = new Uint8Array()): Promise<Uint8Array> {
+    if (!this.publicExportApproved) await this.authorizePublicExport();
+    try {
+      return await this.exchange(ins, p1, data);
+    } catch (error) {
+      if (!(error instanceof PqbStatusError) || error.statusWord !== STATUS.PUBLIC_EXPORT_UNAUTHORIZED) throw error;
+      this.publicExportApproved = false;
+      await this.authorizePublicExport();
+      return this.exchange(ins, p1, data);
+    }
+  }
 
   /**
    * Send one APDU and return its data, throwing PqbStatusError unless the app
@@ -179,7 +207,7 @@ export class PqbApp {
     const out: Uint8Array[] = [];
     for (let start = 0; start < COMMITMENTS; start += COMMITMENT_CHUNK) {
       const count = Math.min(COMMITMENT_CHUNK, COMMITMENTS - start);
-      const r = await this.exchange(INS.GET_COMMITMENTS, 0, concat(u32be(v), Uint8Array.of(start, count)));
+      const r = await this.publicRead(INS.GET_COMMITMENTS, 0, concat(u32be(v), Uint8Array.of(start, count)));
       if (r.length !== 20 * count) throw new Error("Unexpected GET_COMMITMENTS response.");
       for (let i = 0; i < count; i++) out.push(r.slice(20 * i, 20 * i + 20));
     }
@@ -189,7 +217,7 @@ export class PqbApp {
   /** Root, script hash and status of vault `v`; with `display`, after the user has seen it on the device. */
   async getVault(v: number, display = false): Promise<VaultInfo> {
     checkVault(v);
-    const r = await this.exchange(INS.GET_VAULT, display ? 1 : 0, u32be(v));
+    const r = display ? await this.exchange(INS.GET_VAULT, 1, u32be(v)) : await this.publicRead(INS.GET_VAULT, 0, u32be(v));
     if (r.length !== 66 || r[64] >= VAULT_STATUS.length) throw new Error("Unexpected GET_VAULT response.");
     return { root: r.slice(0, 32), scriptHash: r.slice(32, 64), status: VAULT_STATUS[r[64]], funded: r[65] === 1 };
   }
@@ -199,7 +227,7 @@ export class PqbApp {
     checkVault(v);
     const parts: Uint8Array[] = [];
     for (let offset = 0; offset < SCRIPT_LEN; offset += SCRIPT_CHUNK) {
-      const r = await this.exchange(INS.GET_SCRIPT, 0, concat(u32be(v), Uint8Array.of(offset >> 8, offset & 0xff)));
+      const r = await this.publicRead(INS.GET_SCRIPT, 0, concat(u32be(v), Uint8Array.of(offset >> 8, offset & 0xff)));
       if (r.length !== Math.min(SCRIPT_CHUNK, SCRIPT_LEN - offset)) throw new Error("Unexpected GET_SCRIPT response.");
       parts.push(r);
     }
@@ -209,14 +237,14 @@ export class PqbApp {
   /** The P2WPKH deposit address of vault `v`; with `display`, shown on the device for comparison. */
   async getDepositAddress(v: number, display = false): Promise<{ publicKey: Uint8Array; address: string }> {
     checkVault(v);
-    const r = await this.exchange(INS.GET_DEPOSIT_ADDRESS, display ? 1 : 0, u32be(v));
+    const r = display ? await this.exchange(INS.GET_DEPOSIT_ADDRESS, 1, u32be(v)) : await this.publicRead(INS.GET_DEPOSIT_ADDRESS, 0, u32be(v));
     if (r.length < 34 || r.length !== 34 + r[33]) throw new Error("Unexpected GET_DEPOSIT_ADDRESS response.");
     return { publicKey: r.slice(0, 33), address: new TextDecoder().decode(r.subarray(34)) };
   }
 
   /** The seed's namespace summary. */
   async getState(): Promise<StateSummary> {
-    const r = await this.exchange(INS.GET_STATE, 0);
+    const r = await this.publicRead(INS.GET_STATE, 0);
     if (r.length !== 23) throw new Error("Unexpected GET_STATE response.");
     const view = new DataView(r.buffer, r.byteOffset, r.byteLength);
     return { walletId: r.slice(0, 16), namespace: r[16], nextV: view.getUint32(17), records: r[21], capacity: r[22] };
@@ -224,7 +252,7 @@ export class PqbApp {
 
   /** The `i`-th record of this seed. */
   async getRecord(i: number): Promise<VaultRecord> {
-    return parseRecord(await this.exchange(INS.GET_STATE, 1, Uint8Array.of(i)));
+    return parseRecord(await this.publicRead(INS.GET_STATE, 1, Uint8Array.of(i)));
   }
 
   /** All of this seed's records. */

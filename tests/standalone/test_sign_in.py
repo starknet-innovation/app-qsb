@@ -5,6 +5,8 @@ the app, with the deposit key from the reference.
 """
 
 import pytest
+
+pytestmark = pytest.mark.usefixtures("public_export")
 from application_client import fixtures as fx
 from application_client.bitcoin import bip322_sighash, hash160, p2wpkh_script, verify
 from application_client.flows import RETIRE, allocate, choose, refused

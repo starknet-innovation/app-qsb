@@ -43,6 +43,7 @@ test("version, name and state", { skip: !API }, async () => {
   assert.match(version, /^\d+\.\d+\.\d+$/);
   assert.equal(profile, "PQB-v1");
   assert.equal(await app.getAppName(), "QSB");
+  await approvePublicExport(app);
   const state = await app.getState();
   assert.equal(hex(state.walletId), WALLET_ID);
   assert.ok([0, 1, 2].includes(state.namespace));
@@ -53,6 +54,7 @@ test("version, name and state", { skip: !API }, async () => {
 for (const v of [0, 1]) {
   test(`vault ${v}: root, commitments and script match the host derivation`, { skip: !API }, async () => {
     const { transport, app } = await open();
+    await approvePublicExport(app);
     const expected = ref.commitments(ref.deviceSeed(v));
     const vault = await app.getVault(v);
     assert.equal(hex(vault.root), hex(commitmentRoot(expected)));
@@ -71,6 +73,7 @@ for (const v of [0, 1]) {
 
 test("deposit key, silently", { skip: !API }, async () => {
   const { transport, app } = await open();
+  await approvePublicExport(app);
   const { publicKey, address } = await app.getDepositAddress(0);
   assert.equal(hex(publicKey), hex(ref.depositKey(ref.deviceSeed(0)).publicKey));
   assert.match(address, /^bc1q[02-9ac-hj-np-z]{38}$/);
@@ -79,10 +82,12 @@ test("deposit key, silently", { skip: !API }, async () => {
 
 test("secrets and menu points need an approval", { skip: !API }, async () => {
   const { transport, app } = await open();
+  await app.revokePublicExport();
   await assert.rejects(app.exchange(0x41, 0), (e) => e instanceof PqbStatusError && e.status === "NO_DISCLOSURE");
   await assert.rejects(app.getMenuPoints(0, 1, 0), (e) => e instanceof PqbStatusError && e.status === "MENU_POINTS_UNAUTHORIZED");
   await assert.rejects(app.getMenuR(0, 0), (e) => e instanceof PqbStatusError && e.status === "MENU_POINTS_UNAUTHORIZED");
   await assert.rejects(app.exchange(0x10, 0, Uint8Array.of(0, 0, 0, 0, 150, 5)), (e) => e instanceof PqbStatusError && e.status === "INVALID_DATA");
+  await assert.rejects(app.exchange(0x14, 0), (e) => e instanceof PqbStatusError && e.status === "PUBLIC_EXPORT_UNAUTHORIZED");
   await transport.close();
 });
 
@@ -128,6 +133,13 @@ async function select(target: RegExp, maxPages = 20) {
   throw new Error(`${target} never showed; screen shows ${JSON.stringify(await screen())}.`);
 }
 
+async function approvePublicExport(app: PqbApp) {
+  await Promise.all([
+    app.authorizePublicExport(),
+    waitFor([/Share ALL PQB vault/]).then(() => select(/^Share for 10 min$/)),
+  ]);
+}
+
 /** Approve ALLOCATE as the Ragger flow does: the first-use choice on a fresh device, then the "Create PQB" review. */
 async function approveAllocate() {
   // A fresh seed first asks "First PQB vault on this seed?", with the answers on the next pages.
@@ -141,6 +153,7 @@ async function approveAllocate() {
 
 test("allocate, then read the record back with getRecords", { skip: !API, timeout: 60_000 }, async (t) => {
   const { transport, app } = await open();
+  await approvePublicExport(app);
   const before = await app.getState();
   // Each run keeps its vault: records are never freed (a retired one keeps its slot),
   // so a long-lived Speculos fills up after `capacity` runs. Restart it for a fresh store.

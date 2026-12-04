@@ -26,8 +26,14 @@ pub fn get_version(command: Command<'_>) -> Result<CommandResponse<'_>, AppSW> {
     Ok(response)
 }
 
-pub fn get_commitments(command: Command<'_>) -> Result<CommandResponse<'_>, AppSW> {
+pub fn get_commitments(
+    command: Command<'_>,
+    authorized: bool,
+) -> Result<CommandResponse<'_>, AppSW> {
     let (v, start, count) = withdraw::parse_commitments(command.get_data())?;
+    if !authorized {
+        return Err(AppSW::ExportNotAuthorized);
+    }
     let vault = crypto::vault(v)?;
     let mut response = command.into_response();
     for i in start..start + count {
@@ -36,8 +42,15 @@ pub fn get_commitments(command: Command<'_>) -> Result<CommandResponse<'_>, AppS
     Ok(response)
 }
 
-pub fn get_vault(command: Command<'_>, display: bool) -> Result<CommandResponse<'_>, AppSW> {
+pub fn get_vault(
+    command: Command<'_>,
+    display: bool,
+    authorized: bool,
+) -> Result<CommandResponse<'_>, AppSW> {
     let v = index(command.get_data())?;
+    if !display && !authorized {
+        return Err(AppSW::ExportNotAuthorized);
+    }
     let (root, script_hash) = {
         let vault = crypto::vault(v)?;
         (
@@ -60,7 +73,7 @@ pub fn get_vault(command: Command<'_>, display: bool) -> Result<CommandResponse<
     Ok(response)
 }
 
-pub fn get_script(command: Command<'_>) -> Result<CommandResponse<'_>, AppSW> {
+pub fn get_script(command: Command<'_>, authorized: bool) -> Result<CommandResponse<'_>, AppSW> {
     let data = command.get_data();
     if data.len() != 6 {
         return Err(AppSW::WrongDataLength);
@@ -69,6 +82,9 @@ pub fn get_script(command: Command<'_>) -> Result<CommandResponse<'_>, AppSW> {
     let offset = u16::from_be_bytes([data[4], data[5]]) as usize;
     if offset >= SCRIPT_LEN {
         return Err(AppSW::InvalidData);
+    }
+    if !authorized {
+        return Err(AppSW::ExportNotAuthorized);
     }
     let len = (SCRIPT_LEN - offset).min(250);
     let mut buf = [0u8; 250];
@@ -81,8 +97,12 @@ pub fn get_script(command: Command<'_>) -> Result<CommandResponse<'_>, AppSW> {
 pub fn get_deposit_address(
     command: Command<'_>,
     display: bool,
+    authorized: bool,
 ) -> Result<CommandResponse<'_>, AppSW> {
     let v = index(command.get_data())?;
+    if !display && !authorized {
+        return Err(AppSW::ExportNotAuthorized);
+    }
     let pubkey = {
         let vault = crypto::vault(v)?;
         let mut dd = vault.deposit_key::<DeviceHashes>();
@@ -119,13 +139,20 @@ pub fn get_deposit_address(
     Ok(response)
 }
 
-pub fn get_state(command: Command<'_>, record_index: bool) -> Result<CommandResponse<'_>, AppSW> {
+pub fn get_state(
+    command: Command<'_>,
+    record_index: bool,
+    authorized: bool,
+) -> Result<CommandResponse<'_>, AppSW> {
     let data = command.get_data();
-    let wallet = crypto::wallet_id()?;
     if record_index {
         let &[i] = data else {
             return Err(AppSW::WrongDataLength);
         };
+        if !authorized {
+            return Err(AppSW::ExportNotAuthorized);
+        }
+        let wallet = crypto::wallet_id()?;
         let r = record::nth(&Nvm, &wallet, i as usize)?.ok_or(AppSW::InvalidData)?;
         let slot = r.encode();
         let mut response = command.into_response();
@@ -136,6 +163,10 @@ pub fn get_state(command: Command<'_>, record_index: bool) -> Result<CommandResp
     if !data.is_empty() {
         return Err(AppSW::WrongDataLength);
     }
+    if !authorized {
+        return Err(AppSW::ExportNotAuthorized);
+    }
+    let wallet = crypto::wallet_id()?;
     let ns = record::namespace(&Nvm, &wallet)?;
     let (state, next_v) = match ns {
         None => (0, 0),
@@ -155,6 +186,30 @@ pub fn get_state(command: Command<'_>, record_index: bool) -> Result<CommandResp
         .append(&next_v.to_be_bytes())?
         .append(&[count as u8, CAPACITY as u8])?;
     Ok(response)
+}
+
+/// A session-scoped, time-limited approval for exporting public vault inventory.
+pub fn public_export<'a>(
+    command: Command<'a>,
+    revoke: bool,
+    ticks_left: &mut u16,
+    lifetime: u16,
+) -> Result<CommandResponse<'a>, AppSW> {
+    if !command.get_data().is_empty() {
+        return Err(AppSW::WrongDataLength);
+    }
+    let comm = command.into_comm();
+    if revoke {
+        *ticks_left = 0;
+    } else {
+        // A fresh request never retains an earlier grant after a rejection.
+        *ticks_left = 0;
+        if !ui::authorize_public_export(comm) {
+            return Err(AppSW::Deny);
+        }
+        *ticks_left = lifetime;
+    }
+    Ok(comm.begin_response())
 }
 
 pub fn allocate(command: Command<'_>) -> Result<CommandResponse<'_>, AppSW> {

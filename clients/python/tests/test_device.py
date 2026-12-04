@@ -204,3 +204,23 @@ class TestRealApp(unittest.TestCase):
             entropy, _, _ = bip85.child(root, v)
             seed = bip85.vault_seed(entropy, 'PQB', True, 'main', version='v1')
             self.assertEqual(lock_from_device(dev, v).script, Lock.build(get(), seed).script)
+
+
+class TestPublicExport(unittest.TestCase):
+    def test_reads_require_approval_and_client_renews_after_expiry(self):
+        dev = device()
+        with self.assertRaises(DeviceError) as e:
+            dev._send(0x11, 0, (7).to_bytes(4, 'big'))
+        self.assertEqual(e.exception.sw, 0x6A98)
+        dev.vault(7, display=True)
+        self.assertEqual(dev.transport.log[-1], (0x11, 1))
+        dev.vault(7)
+        self.assertEqual(dev.transport.log[-2:], [(0x15, 0), (0x11, 0)])
+        dev.transport.public_export_approved = False  # Simulate the device timer expiring.
+        dev.vault(7)
+        self.assertEqual(dev.transport.log[-3:], [(0x11, 0), (0x15, 0), (0x11, 0)])
+        dev.revoke_public_export()
+        self.assertFalse(dev.transport.public_export_approved)
+        with self.assertRaises(DeviceError) as e:
+            dev._send(0x11, 0, (7).to_bytes(4, 'big'))
+        self.assertEqual(e.exception.sw, 0x6A98)

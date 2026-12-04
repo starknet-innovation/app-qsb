@@ -33,6 +33,7 @@ CHUNK = 255
 
 INS_VERSION, INS_NAME = 0x03, 0x04
 INS_COMMITMENTS, INS_VAULT, INS_SCRIPT, INS_DEPOSIT, INS_STATE = 0x10, 0x11, 0x12, 0x13, 0x14
+INS_PUBLIC_EXPORT = 0x15
 INS_ALLOCATE, INS_RETIRE = 0x20, 0x21
 INS_SIGN_DEPOSIT, INS_WITHDRAW, INS_REVEAL_READ, INS_MENU_POINTS = 0x30, 0x40, 0x41, 0x42
 
@@ -45,6 +46,7 @@ STATUS = {
     0x6A95: 'no trustworthy history for this seed on the device',
     0x6A96: 'no room for another record on the device',
     0x6A97: 'menu points not authorized for this vault',
+    0x6A98: 'public vault data export not authorized',
     0x6D00: 'unknown instruction (is the QSB app open?)', 0x6E00: 'wrong CLA',
     0xB001: 'command out of order', 0xB003: 'transaction could not be parsed',
     0xB004: 'previous transaction does not match the outpoint',
@@ -192,6 +194,7 @@ class PqbDevice:
 
     def __init__(self, transport):
         self.transport = transport
+        self._public_export_approved = False
 
     def _send(self, ins, p1=0, data=b'', what=''):
         if len(data) > 255:
@@ -207,6 +210,29 @@ class PqbDevice:
     def _stream(self, ins, p1, data, what):
         for i in range(0, len(data), CHUNK):
             self._send(ins, p1, data[i:i + CHUNK], what)
+
+    def authorize_public_export(self):
+        """Ask on device to share vault addresses and records for ten minutes."""
+        self._public_export_approved = False
+        self._send(INS_PUBLIC_EXPORT, 0, b'', 'public export authorization')
+        self._public_export_approved = True
+
+    def revoke_public_export(self):
+        """Immediately close the vault data export window."""
+        self._public_export_approved = False
+        self._send(INS_PUBLIC_EXPORT, 1, b'', 'public export revocation')
+
+    def _public_send(self, ins, p1=0, data=b'', what=''):
+        if not self._public_export_approved:
+            self.authorize_public_export()
+        try:
+            return self._send(ins, p1, data, what)
+        except DeviceError as e:
+            if e.sw != 0x6A98:
+                raise
+            self._public_export_approved = False
+            self.authorize_public_export()
+            return self._send(ins, p1, data, what)
 
     # --- public data -----------------------------------------------------------------------
     def version(self):
@@ -227,14 +253,14 @@ class PqbDevice:
         out = []
         for start in range(0, COMMITMENTS, 12):
             count = min(12, COMMITMENTS - start)
-            r = self._send(INS_COMMITMENTS, 0, _u32be(v) + bytes([start, count]), 'commitments')
+            r = self._public_send(INS_COMMITMENTS, 0, _u32be(v) + bytes([start, count]), 'commitments')
             if len(r) != 20 * count:
                 raise PqbError('unexpected GET_COMMITMENTS response')
             out += [r[20 * k:20 * k + 20] for k in range(count)]
         return out
 
     def vault(self, v, display=False):
-        r = self._send(INS_VAULT, int(display), _u32be(v), 'vault')
+        r = (self._send if display else self._public_send)(INS_VAULT, int(display), _u32be(v), 'vault')
         if len(r) != 66:
             raise PqbError('unexpected GET_VAULT response')
         return {'root': r[:32], 'script_sha256': r[32:64],
@@ -245,7 +271,7 @@ class PqbDevice:
         out = b''
         while True:
             try:
-                r = self._send(INS_SCRIPT, 0, _u32be(v) + struct.pack('>H', len(out)), 'script')
+                r = self._public_send(INS_SCRIPT, 0, _u32be(v) + struct.pack('>H', len(out)), 'script')
             except DeviceError as e:
                 # A script whose length is a multiple of 250 ends with an out-of-range read.
                 if e.sw == 0x6A80 and out and len(out) % 250 == 0:
@@ -256,12 +282,12 @@ class PqbDevice:
                 return out
 
     def deposit(self, v, display=False):
-        r = self._send(INS_DEPOSIT, int(display), _u32be(v), 'deposit address')
+        r = (self._send if display else self._public_send)(INS_DEPOSIT, int(display), _u32be(v), 'deposit address')
         n = r[33]
         return {'pubkey': r[:33], 'address': r[34:34 + n].decode()}
 
     def state(self):
-        r = self._send(INS_STATE, 0, b'', 'state')
+        r = self._public_send(INS_STATE, 0, b'', 'state')
         return {'wallet_id': r[:16], 'namespace': {0: 'none', 1: 'fresh', 2: 'unknown'}[r[16]],
                 'next_v': struct.unpack('>I', r[17:21])[0], 'records': r[21], 'capacity': r[22]}
 

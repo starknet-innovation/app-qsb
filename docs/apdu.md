@@ -15,6 +15,7 @@ construction version `v1` (see the README).
 | `0x12` | [GET_SCRIPT](#get_script)                       | `0x00`                               | `0x00` |
 | `0x13` | [GET_DEPOSIT_ADDRESS](#get_deposit_address)     | `0x00` silent, `0x01` show on device | `0x00` |
 | `0x14` | [GET_STATE](#get_state)                         | `0x00` summary, `0x01` one record    | `0x00` |
+| `0x15` | [PUBLIC_EXPORT](#public_export)                 | `0x00` authorize, `0x01` revoke     | `0x00` |
 | `0x20` | [ALLOCATE](#allocate)                           | `0x00`                               | `0x00` |
 | `0x21` | [RETIRE](#retire)                               | `0x00`                               | `0x00` |
 | `0x30` | [SIGN_DEPOSIT](#sign_deposit)                   | step                                 | `0x00` |
@@ -56,15 +57,21 @@ Response: the ASCII app name, `QSB`.
 
 ## GET_COMMITMENTS
 
+Requires a current [PUBLIC_EXPORT](#public_export) approval (`0x6A98` otherwise).
+
 Data: `v (4) || start (1) || count (1)`, `1 ≤ count ≤ 12`, `start + count ≤ 154`.
 
 Response: `count × 20` bytes, commitments `start..start + count` in root order:
 `c[0..109]`, `m_pin[0..12]`, `m_round0[0..16]`, `m_round1[0..16]`, `q`.
 
-Read-only and allowed for any index: a result is not safe to fund unless
+Read-only and allowed for any index after approval: a result is not safe to fund unless
 [GET_VAULT](#get_vault) reports the vault allocated.
 
 ## GET_VAULT
+
+`P1 = 0x00` requires [PUBLIC_EXPORT](#public_export) approval (`0x6A98`
+otherwise). `P1 = 0x01` is available without broad approval after the
+individual device review.
 
 Data: `v (4)`.
 
@@ -91,11 +98,16 @@ a warning unless it is allocated and open for funding. `0x6985` if rejected.
 
 ## GET_SCRIPT
 
+Requires a current [PUBLIC_EXPORT](#public_export) approval (`0x6A98` otherwise).
+
 Data: `v (4) || offset (2)`, `offset < 4696`.
 
 Response: bytes `offset..min(offset + 250, 4696)` of the vault's locking script.
 
 ## GET_DEPOSIT_ADDRESS
+
+`P1 = 0x00` requires [PUBLIC_EXPORT](#public_export) approval (`0x6A98`
+otherwise). `P1 = 0x01` uses its own device review and needs no broad grant.
 
 Data: `v (4)`.
 
@@ -106,6 +118,9 @@ With `P1 = 0x01` the address is shown for comparison, and only for a vault that
 is allocated, never disclosed and not yet funded (`0x6A94` otherwise).
 
 ## GET_STATE
+
+Both forms require a current [PUBLIC_EXPORT](#public_export) approval
+(`0x6A98` otherwise).
 
 `P1 = 0x00`, no data. Response:
 `wallet id (16) || namespace (1) || next_v (4) || records (1) || capacity (1)`.
@@ -132,6 +147,19 @@ learned from a withdrawal. Unused fields are zero.
 `state`: `1` allocated, `2` exposed, `3` retired, `4` unknown. `flags`: `0x01`
 funded, `0x02` disclosure recorded, `0x04` emergency. A host builds the BIP's
 portable recovery manifest from these and from GET_SCRIPT.
+
+## PUBLIC_EXPORT
+
+No data. `P1 = 0x00` asks the user on the device whether to share **all PQB
+vault data** with the connected computer. Approval permits silent
+GET_COMMITMENTS, GET_SCRIPT, GET_STATE, GET_VAULT (`P1 = 0x00`) and
+GET_DEPOSIT_ADDRESS (`P1 = 0x00`) for approximately ten minutes, measured by
+the app's 100 ms event ticker. It does not extend on reads. The grant is held
+only in app memory, so closing the app clears it. `P1 = 0x01` revokes the grant
+immediately, without a screen. Rejection clears an existing grant. The timer
+advances when ticker events are handled; it is not a trusted wall clock if the
+event loop is blocked. Clients should handle `0x6A98` by requesting a fresh
+device approval. This grant is separate from MENU_POINTS authorization.
 
 ## ALLOCATE
 
@@ -359,6 +387,7 @@ allocation and disclosure (`0x6A93`).
 | `0x6A95` | No trustworthy history for this seed: no allocation |
 | `0x6A96` | No room for another record |
 | `0x6A97` | Menu points not authorized for this vault |
+| `0x6A98` | Silent public vault data export not authorized or expired |
 | `0x6D00` | Unknown instruction |
 | `0x6E00` | Wrong CLA |
 | `0xB001` | Command out of order |

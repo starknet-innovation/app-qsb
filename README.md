@@ -22,9 +22,9 @@ Bitcoin mainnet; treat this app the same way.
 
 | Operation | Command | What the device checks and shows |
 | --- | --- | --- |
-| **Commitments, script, root** | GET_COMMITMENTS, GET_SCRIPT, GET_VAULT | Derived on the device for any vault index. GET_VAULT can show the root's fingerprint and the vault's recorded status |
+| **Commitments, script, root** | GET_COMMITMENTS, GET_SCRIPT, GET_VAULT | Derived on the device for any vault index after approving a ten-minute vault data export. GET_VAULT can instead show one root and status for individual approval |
 | **Create a vault** | ALLOCATE | Takes the next index (a durable high-water mark), shows "Create PQB vault #v" with its fingerprint, and records it before the script is returned |
-| **Deposit address** | GET_DEPOSIT_ADDRESS | An ordinary P2WPKH address from the vault's deposit key; shown only for an allocated, never-funded vault |
+| **Deposit address** | GET_DEPOSIT_ADDRESS | An ordinary P2WPKH address from the vault's deposit key; silent reads require vault data export approval, while showing one address requires an individual device review for an allocated, never-funded vault |
 | **Fund the vault** (sweep) | SIGN_DEPOSIT | Every input spends the deposit address (amounts proven by previous transactions); the one output is exactly this vault's script; one funding per vault, recorded before signatures leave |
 | **Refund a deposit** | SIGN_DEPOSIT | Every input spends the deposit address; outputs are shown addresses |
 | **Sign in to QSB** | SIGN_IN | A BIP-322 signature by the deposit key, so the deposit address can sign in to qsb-app; only QSB's sign-in challenge for that address, with its origin, vault, fingerprint and expiry shown; records nothing |

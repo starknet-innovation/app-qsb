@@ -135,21 +135,28 @@ function device(tamper?: Tamper): ApduTransport & { sent: [number, number, strin
   let start: Buffer | undefined;
   let outputs = Buffer.alloc(0);
   let reveal: Uint8Array[] | undefined;
+  let publicExportApproved = false;
   return {
     sent,
     async send(_cla, ins, p1, _p2, data = Buffer.alloc(0)) {
       sent.push([ins, p1, data.toString("hex")]);
       switch (ins) {
+        case 0x15:
+          publicExportApproved = p1 === 0;
+          return ok();
         case 0x03:
           return ok(Buffer.from([1, 2, 3, ...Buffer.from("PQB-v1")]));
         case 0x10: {
+          if (!publicExportApproved) return sw(0x6a98);
           const [s, n] = [data[4], data[5]];
           if (n < 1 || n > 12 || s + n > 154) return sw(0x6a80);
           return ok(Buffer.concat(CS.slice(s, s + n)));
         }
         case 0x11:
+          if (p1 === 0 && !publicExportApproved) return sw(0x6a98);
           return ok(Buffer.concat([commitmentRoot(CS), scriptHash(script), Buffer.from([1, 0])]));
         case 0x12: {
+          if (!publicExportApproved) return sw(0x6a98);
           const off = data.readUInt16BE(4);
           return ok(script.subarray(off, off + 250));
         }
@@ -214,6 +221,42 @@ test("status words map to typed errors, whether or not the transport throws", as
   await assert.rejects(new PqbApp(throwing).getVersion(), (e) => e instanceof PqbStatusError && e.status === "REJECTED");
   const odd: ApduTransport = { send: async () => sw(0x6abc) };
   await assert.rejects(new PqbApp(odd).getVersion(), (e) => e instanceof PqbStatusError && e.status === "UNKNOWN");
+});
+
+test("silent vault reads request approval, renew expired approval, and can revoke it", async () => {
+  const sent: [number, number][] = [];
+  let approved = false;
+  let expireNextRead = false;
+  const app = new PqbApp({
+    async send(_c, ins, p1) {
+      sent.push([ins, p1]);
+      if (ins === 0x15) {
+        approved = p1 === 0;
+        return ok();
+      }
+      if (ins === 0x14) {
+        if (expireNextRead) {
+          approved = false;
+          expireNextRead = false;
+        }
+        if (!approved) return sw(0x6a98);
+        return ok(new Uint8Array(23));
+      }
+      if (ins === 0x11 && p1 === 1) return ok(new Uint8Array(66));
+      return sw(0x6d00);
+    },
+  });
+  await app.getVault(0, true); // Individual review needs no global grant.
+  assert.deepEqual(sent, [[0x11, 1]]);
+  await app.getState();
+  assert.deepEqual(sent.slice(-2), [[0x15, 0], [0x14, 0]]);
+  expireNextRead = true;
+  await app.getState();
+  assert.deepEqual(sent.slice(-3), [[0x14, 0], [0x15, 0], [0x14, 0]]);
+  await app.revokePublicExport();
+  assert.deepEqual(sent.at(-1), [0x15, 1]);
+  await app.getState();
+  assert.deepEqual(sent.slice(-2), [[0x15, 0], [0x14, 0]]);
 });
 
 test("a command refused during a status screen (0x6901) is resent", async () => {

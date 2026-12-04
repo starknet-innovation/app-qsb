@@ -1,6 +1,8 @@
 """RETIRE: a vault that can never disclose again."""
 
 import pytest
+
+pytestmark = pytest.mark.usefixtures("public_export")
 from application_client import fixtures as fx
 from application_client.bitcoin import TxOut
 from application_client.flows import RETIRE, allocate, allocate_and_fund, choose, refused, withdraw

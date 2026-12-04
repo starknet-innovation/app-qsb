@@ -44,6 +44,7 @@ pub enum AppSW {
     Continuity = 0x6A95,
     StoreFull = 0x6A96,
     NotAuthorized = 0x6A97,
+    ExportNotAuthorized = 0x6A98,
     InsNotSupported = 0x6D00,
     ClaNotSupported = 0x6E00,
     CommError = 0x6F00,
@@ -107,6 +108,7 @@ pub enum Instruction {
     GetScript,
     GetDepositAddress { display: bool },
     GetState { record: bool },
+    PublicExport { revoke: bool },
     Allocate,
     Retire,
     SignDeposit(deposit::Step),
@@ -129,6 +131,7 @@ impl TryFrom<ApduHeader> for Instruction {
             (0x12, 0, 0) => Ok(Instruction::GetScript),
             (0x13, 0 | 1, 0) => Ok(Instruction::GetDepositAddress { display: h.p1 == 1 }),
             (0x14, 0 | 1, 0) => Ok(Instruction::GetState { record: h.p1 == 1 }),
+            (0x15, 0 | 1, 0) => Ok(Instruction::PublicExport { revoke: h.p1 == 1 }),
             (0x20, 0, 0) => Ok(Instruction::Allocate),
             (0x21, 0, 0) => Ok(Instruction::Retire),
             (0x30, p1, 0) => deposit::Step::from_p1(p1)
@@ -140,7 +143,7 @@ impl TryFrom<ApduHeader> for Instruction {
                 .ok_or(AppSW::WrongP1P2),
             (0x41, 0..=4, 0) => Ok(Instruction::RevealRead { chunk: h.p1 }),
             (0x42, 0..=2, 0) => Ok(Instruction::MenuPoints { op: h.p1 }),
-            (0x03 | 0x04 | 0x10..=0x14 | 0x20 | 0x21 | 0x30 | 0x31 | 0x40..=0x42, _, _) => {
+            (0x03 | 0x04 | 0x10..=0x15 | 0x20 | 0x21 | 0x30 | 0x31 | 0x40..=0x42, _, _) => {
                 Err(AppSW::WrongP1P2)
             }
             _ => Err(AppSW::InsNotSupported),
@@ -182,7 +185,12 @@ struct App {
     approved: Option<Approved>,
     /// The vault whose menu points the user agreed to export.
     menu_points: Option<u32>,
+    /// Approval to export the vault directory and derived addresses to the host.
+    /// Ticks are 100 ms; the grant expires ten minutes after approval.
+    public_export_ticks: u16,
 }
+
+const PUBLIC_EXPORT_TICKS: u16 = 6000;
 
 #[no_mangle]
 extern "C" fn sample_main(_arg0: u32) {
@@ -200,6 +208,7 @@ extern "C" fn sample_main(_arg0: u32) {
         session: Session::Idle,
         approved: None,
         menu_points: None,
+        public_export_ticks: 0,
     };
 
     loop {
@@ -207,6 +216,7 @@ extern "C" fn sample_main(_arg0: u32) {
             Event::Command(command) => command,
             // Every 100 ms while no screen blocks: the approval runs out.
             Event::Ticker => {
+                app.public_export_ticks = app.public_export_ticks.saturating_sub(1);
                 if let Some(approved) = app.approved.as_mut() {
                     approved.ticks_left = approved.ticks_left.saturating_sub(1);
                     if approved.ticks_left == 0 {
@@ -286,6 +296,18 @@ extern "C" fn sample_main(_arg0: u32) {
                 ui::message(comm, if ok { "Export approved" } else { "Cancelled" }, ok);
                 screen.home();
             }
+            Instruction::PublicExport { revoke: false } if reviewed => {
+                ui::message(
+                    comm,
+                    if ok {
+                        "Vault data export approved"
+                    } else {
+                        "Cancelled"
+                    },
+                    ok,
+                );
+                screen.home();
+            }
             Instruction::SignDeposit(deposit::Step::Review) if ok => screen.signing(),
             Instruction::SignDeposit(deposit::Step::Review) if reviewed => {
                 ui::status(comm, StatusType::Transaction, false);
@@ -337,11 +359,23 @@ fn handle<'a>(
             response.append(b"QSB")?;
             Ok(response)
         }
-        Instruction::GetCommitments => vault::get_commitments(command),
-        Instruction::GetVault { display } => vault::get_vault(command, display),
-        Instruction::GetScript => vault::get_script(command),
-        Instruction::GetDepositAddress { display } => vault::get_deposit_address(command, display),
-        Instruction::GetState { record } => vault::get_state(command, record),
+        Instruction::GetCommitments => vault::get_commitments(command, app.public_export_ticks > 0),
+        Instruction::GetVault { display } => {
+            vault::get_vault(command, display, app.public_export_ticks > 0)
+        }
+        Instruction::GetScript => vault::get_script(command, app.public_export_ticks > 0),
+        Instruction::GetDepositAddress { display } => {
+            vault::get_deposit_address(command, display, app.public_export_ticks > 0)
+        }
+        Instruction::GetState { record } => {
+            vault::get_state(command, record, app.public_export_ticks > 0)
+        }
+        Instruction::PublicExport { revoke } => vault::public_export(
+            command,
+            revoke,
+            &mut app.public_export_ticks,
+            PUBLIC_EXPORT_TICKS,
+        ),
         Instruction::Allocate => vault::allocate(command),
         Instruction::Retire => vault::retire(command),
         Instruction::SignDeposit(step) => deposit::handle(command, step, &mut app.session),
