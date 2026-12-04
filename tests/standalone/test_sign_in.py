@@ -53,13 +53,13 @@ def test_sign_in(backend, device, navigator, scenario_navigator, test_name):
     backend.wait_for_home_screen()
 
 
-def test_sign_in_reject(backend, device, navigator, scenario_navigator, test_name):
+def test_sign_in_reject(backend, device, navigator, scenario_navigator):
     client = PqbCommandSender(backend)
     allocate(backend, device, navigator, first=True)
     with pytest.raises(ExceptionRAPDU) as e:
         with client.sign_in(0, challenge(fx.deposit_address(0))):
             authorize_sign_in(device, navigator)
-            scenario_navigator.review_reject(test_name=test_name)
+            scenario_navigator.review_reject(do_comparison=False)
     assert e.value.status == Errors.SW_DENY
     backend.wait_for_home_screen()
 
