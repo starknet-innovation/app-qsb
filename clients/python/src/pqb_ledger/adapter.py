@@ -103,6 +103,16 @@ class DeviceLock(Lock):
         if network != 'main':
             raise VaultError('a device-held vault is a mainnet vault; refusing to fund it on %r'
                              % network)
+        # A script can be read for any index, including one the device never allocated or has
+        # already disclosed. Recheck at the point of funding: the state may have changed since
+        # lock_from_device built this lock, and the user must see the vault and its status.
+        info = self.device.vault(self.device_index, display=True)
+        if info['script_sha256'] != hashlib.sha256(self.script).digest():
+            raise VaultError('the device now reports a different script for this vault')
+        if info['status'] != 'allocated' or info['funded']:
+            raise VaultError('vault #%d is %s%s; refusing to fund it again'
+                             % (self.device_index, info['status'],
+                                ' and already funded' if info['funded'] else ''))
 
     def save(self, directory):
         raise VaultError('a device-held vault has no seed to save; rebuild it with '
