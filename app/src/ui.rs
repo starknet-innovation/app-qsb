@@ -186,6 +186,19 @@ pub fn authorize_public_export(comm: &mut Comm) -> bool {
     )
 }
 
+/// Consent to check a sign-in challenge against one vault index. This happens
+/// before any seed-derived address or allocation-state comparison.
+pub fn authorize_sign_in(comm: &mut Comm, v: u32) -> bool {
+    let question = format!("Use PQB vault #{}\nfor sign-in?", v);
+    NbglChoice::new().glyph(&QSB_SMALL).show(
+        comm,
+        &question,
+        "Check this vault's sign-in challenge on the device",
+        "Continue",
+        "Cancel",
+    )
+}
+
 /// A seed with unknown history can't allocate: say so.
 pub fn no_history(comm: &mut Comm) {
     let _ = NbglAction::new()

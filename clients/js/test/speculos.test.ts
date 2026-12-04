@@ -164,6 +164,7 @@ test("allocate, then read the record back with getRecords", { skip: !API, timeou
   }
   // If the screens are not as expected, close the transport so the pending APDU does not hold the run open.
   const [allocated] = await Promise.all([app.allocate(), approveAllocate().catch(async (e) => (await transport.close(), Promise.reject(e)))]);
+  await approvePublicExport(app);
   const after = await app.getState();
   assert.equal(after.records, before.records + 1);
   assert.equal(after.nextV, allocated.v + 1);

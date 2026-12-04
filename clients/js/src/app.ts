@@ -132,29 +132,59 @@ const checkVault = (v: number) => {
 /** Thin wrapper over the QSB app's APDUs. */
 export class PqbApp {
   private publicExportApproved = false;
+  private publicExportPending?: Promise<void>;
+  private publicExportRevoking?: Promise<void>;
+  private publicExportEpoch = 0;
   constructor(private readonly transport: ApduTransport) {}
 
   /** Ask on device to share vault addresses and records for ten minutes. */
   async authorizePublicExport(): Promise<void> {
+    if (this.publicExportRevoking) await this.publicExportRevoking;
+    if (this.publicExportPending) return this.publicExportPending;
     this.publicExportApproved = false;
-    await this.exchange(INS.PUBLIC_EXPORT, 0);
-    this.publicExportApproved = true;
+    const epoch = this.publicExportEpoch;
+    const pending = this.exchange(INS.PUBLIC_EXPORT, 0).then(() => {
+      if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked during approval.");
+      this.publicExportApproved = true;
+    });
+    this.publicExportPending = pending;
+    try {
+      await pending;
+    } finally {
+      if (this.publicExportPending === pending) this.publicExportPending = undefined;
+    }
   }
 
   /** Immediately close the public vault data export window. */
   async revokePublicExport(): Promise<void> {
+    if (this.publicExportRevoking) return this.publicExportRevoking;
+    this.publicExportEpoch++;
     this.publicExportApproved = false;
-    await this.exchange(INS.PUBLIC_EXPORT, 1);
+    const pending = this.publicExportPending;
+    const revoking = (async () => {
+      try { await pending; } catch { /* Revoke even if the user rejected approval. */ }
+      await this.exchange(INS.PUBLIC_EXPORT, 1);
+    })();
+    this.publicExportRevoking = revoking;
+    try {
+      await revoking;
+    } finally {
+      if (this.publicExportRevoking === revoking) this.publicExportRevoking = undefined;
+    }
   }
 
   private async publicRead(ins: number, p1: number, data: Uint8Array = new Uint8Array()): Promise<Uint8Array> {
+    const epoch = this.publicExportEpoch;
     if (!this.publicExportApproved) await this.authorizePublicExport();
+    if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before the read.");
     try {
       return await this.exchange(ins, p1, data);
     } catch (error) {
       if (!(error instanceof PqbStatusError) || error.statusWord !== STATUS.PUBLIC_EXPORT_UNAUTHORIZED) throw error;
+      if (epoch !== this.publicExportEpoch) throw error;
       this.publicExportApproved = false;
       await this.authorizePublicExport();
+      if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before the read.");
       return this.exchange(ins, p1, data);
     }
   }
@@ -265,7 +295,7 @@ export class PqbApp {
 
   /** Reserve the next vault index (the user approves on the device). */
   async allocate(): Promise<{ v: number; root: Uint8Array; scriptHash: Uint8Array }> {
-    const r = await this.exchange(INS.ALLOCATE, 0);
+    const r = await this.publicRead(INS.ALLOCATE, 0);
     if (r.length !== 68) throw new Error("Unexpected ALLOCATE response.");
     return { v: new DataView(r.buffer, r.byteOffset).getUint32(0), root: r.slice(4, 36), scriptHash: r.slice(36, 68) };
   }
@@ -297,12 +327,16 @@ export class PqbApp {
     checkVault(v);
     const bytes = new TextEncoder().encode(message);
     if (bytes.length < 1 || bytes.length > SIGN_IN_MAX) throw new Error(`A sign-in challenge has 1 to ${SIGN_IN_MAX} bytes.`);
-    const { publicKey, address } = await this.getDepositAddress(v);
     const data = concat(u32be(v), Uint8Array.of(bytes.length >> 8, bytes.length & 0xff), bytes);
-    let signature: Uint8Array = new Uint8Array();
+    let response: Uint8Array = new Uint8Array();
     for (let i = 0; i < data.length; i += CHUNK) {
-      signature = await this.exchange(INS.SIGN_IN, i === 0 ? 0x00 : 0x80, data.subarray(i, i + CHUNK));
+      response = await this.exchange(INS.SIGN_IN, i === 0 ? 0x00 : 0x80, data.subarray(i, i + CHUNK));
     }
+    if (response.length < 35 || response[0] !== 2 && response[0] !== 3 || response.length < 34 + response[33] + 1)
+      throw new Error("Unexpected SIGN_IN response.");
+    const publicKey = response.slice(0, 33);
+    const address = new TextDecoder().decode(response.subarray(34, 34 + response[33]));
+    const signature = response.slice(34 + response[33]);
     checkSignature(signature);
     const witness = concat(Uint8Array.of(2, signature.length), signature, Uint8Array.of(publicKey.length), publicKey);
     return { address, signature, bip322: Buffer.from(witness).toString("base64") };
@@ -328,7 +362,7 @@ export class PqbApp {
       return prev.stripped;
     });
     const D = DEPOSIT_STEP;
-    await this.exchange(
+    await this.publicRead(
       INS.SIGN_DEPOSIT,
       D.START,
       concat(Uint8Array.of(DEPOSIT_KIND[kind]), u32be(v), u32le(tx.version), u32le(tx.lockTime), Uint8Array.of(tx.inputs.length, tx.outputs.length)),
@@ -371,7 +405,7 @@ export class PqbApp {
     const digest = disclosureDigest(request, binding);
 
     const W = WITHDRAW_STEP;
-    await this.exchange(
+    await this.publicRead(
       INS.WITHDRAW,
       W.START,
       concat(

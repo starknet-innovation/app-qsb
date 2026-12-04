@@ -66,6 +66,7 @@ pub fn handle<'a>(
     step: Step,
     current: &mut Session,
     approved: &mut Option<Approved>,
+    export_authorized: bool,
 ) -> Result<CommandResponse<'a>, AppSW> {
     let data = command.get_data();
     match step {
@@ -73,6 +74,9 @@ pub fn handle<'a>(
             *current = Session::Idle;
             *approved = None;
             let request = withdraw::parse_start(data)?;
+            if !export_authorized {
+                return Err(AppSW::ExportNotAuthorized);
+            }
             let vault = crypto::vault(request.v)?;
             let script_hash = vault.script_hash::<DeviceHashes>();
             let root = vault.root::<DeviceHashes>();

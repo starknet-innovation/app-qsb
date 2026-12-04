@@ -104,6 +104,8 @@ class FakeDevice:
         if ins == 0x42:
             return self._menu(p1, data)
         if ins == 0x40:
+            if p1 == 0 and not self.public_export_approved:
+                raise _Sw(0x6A98)
             return self._withdraw(p1, data)
         if ins == 0x41:
             if self.chunks is None:

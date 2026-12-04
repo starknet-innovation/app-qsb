@@ -62,7 +62,9 @@ def test_allocate_reject(backend, device, navigator, test_name, default_screensh
     client = PqbCommandSender(backend)
     with pytest.raises(ExceptionRAPDU) as e:
         with client.allocate():
-            choose(device, navigator, True, FIRST_USE)
+            backend.wait_for_text_on_screen("First PQB")
+            choose(device, navigator, True, FIRST_USE,
+                   screen_change_before_first_instruction=False)
             backend.wait_for_text_on_screen("Create PQB")
             generic_review(device, navigator, "Create", False, (test_name, default_screenshot_path),
                            screen_change_before_first_instruction=False)
@@ -81,7 +83,9 @@ def test_allocate_used_before(backend, device, navigator, test_name, default_scr
     client = PqbCommandSender(backend)
     with pytest.raises(ExceptionRAPDU) as e:
         with client.allocate():
-            choose(device, navigator, False, FIRST_USE, sub(compare, "1_first_use"))
+            backend.wait_for_text_on_screen("First PQB")
+            choose(device, navigator, False, FIRST_USE, sub(compare, "1_first_use"),
+                   screen_change_before_first_instruction=False)
             backend.wait_for_text_on_screen("No safe history")
             dismiss(device, navigator, sub(compare, "2_no_history"), screen_change_before_first_instruction=False)
     assert e.value.status == Errors.SW_CONTINUITY

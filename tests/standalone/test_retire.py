@@ -6,7 +6,7 @@ pytestmark = pytest.mark.usefixtures("public_export")
 from application_client import fixtures as fx
 from application_client.bitcoin import TxOut
 from application_client.flows import RETIRE, allocate, allocate_and_fund, choose, refused, withdraw
-from application_client.pqb_command_sender import Errors, Ins, PqbCommandSender, Status, idx
+from application_client.pqb_command_sender import Errors, Ins, PqbCommandSender, Status
 from application_client.verify import check_disclosure
 from ragger.error import ExceptionRAPDU
 
@@ -29,7 +29,11 @@ def test_retire_exposed_vault(backend, device, navigator, scenario_navigator, te
     # Not even the exact retry.
     client.stream_withdraw(req)
     refused(Errors.SW_VAULT_STATE, client.send, Ins.WITHDRAW, 3)
-    refused(Errors.SW_VAULT_STATE, client.send, Ins.RETIRE, 0, idx(0))
+    with pytest.raises(ExceptionRAPDU) as e:
+        with client.retire(0):
+            choose(device, navigator, True, RETIRE)
+    assert e.value.status == Errors.SW_VAULT_STATE
+    backend.wait_for_home_screen()
     # The next allocation takes the next index.
     v, _, _ = allocate(backend, device, navigator)
     assert v == 1

@@ -9,7 +9,7 @@ import pytest
 pytestmark = pytest.mark.usefixtures("public_export")
 from application_client import fixtures as fx
 from application_client.bitcoin import TxOut, bip143_sighash, hash160, verify
-from application_client.flows import allocate, refused, sign_sweep
+from application_client.flows import allocate, generic_review, refused, sign_sweep
 from application_client.pqb_command_sender import Errors, Kind, PqbCommandSender, Status
 from ragger.error import ExceptionRAPDU
 
@@ -20,12 +20,20 @@ def check_signatures(v, tx, values, sigs):
         verify(pubkey, bip143_sighash(tx, i, hash160(pubkey), values[i]), sig)
 
 
+def unavailable_deposit_address(client, backend, device, navigator, v):
+    with pytest.raises(ExceptionRAPDU) as e:
+        with client.get_deposit_address_display(v):
+            generic_review(device, navigator, "OK", True)
+    assert e.value.status == Errors.SW_VAULT_STATE
+    backend.wait_for_home_screen()
+
+
 def test_deposit_address_display(backend, device, navigator, scenario_navigator, test_name):
     client = PqbCommandSender(backend)
     # Not shown as a place to pay before the vault is allocated.
-    refused(Errors.SW_VAULT_STATE, client.send, 0x13, 1, b"\x00\x00\x00\x00")
+    unavailable_deposit_address(client, backend, device, navigator, 0)
     allocate(backend, device, navigator, first=True)
-    refused(Errors.SW_VAULT_STATE, client.send, 0x13, 1, b"\x00\x00\x00\x01")
+    unavailable_deposit_address(client, backend, device, navigator, 1)
     client.revoke_public_export()  # Individual address review works without broad export approval.
     with client.get_deposit_address_display(0):
         scenario_navigator.address_review_approve(test_name=test_name)
@@ -61,7 +69,7 @@ def test_sweep(backend, device, navigator, scenario_navigator, test_name):
     assert record.sweep_input == tx.inputs[0].outpoint()
     assert record.raw[167:] == bytes(251 - 167)
     # A funded vault's deposit address is no longer shown as a place to pay.
-    refused(Errors.SW_VAULT_STATE, client.send, 0x13, 1, b"\x00\x00\x00\x00")
+    unavailable_deposit_address(client, backend, device, navigator, 0)
 
     # The same sweep again: signed again.
     sigs = sign_sweep(backend, scenario_navigator, 0, tx, prevs)

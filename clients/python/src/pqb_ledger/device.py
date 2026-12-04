@@ -261,14 +261,16 @@ class PqbDevice:
         out = []
         for start in range(0, COMMITMENTS, 12):
             count = min(12, COMMITMENTS - start)
-            r = self._public_send(INS_COMMITMENTS, 0, _u32be(v) + bytes([start, count]), 'commitments')
+            r = self._public_send(INS_COMMITMENTS, 0, _u32be(v) + bytes([start, count]),
+                                  'commitments')
             if len(r) != 20 * count:
                 raise PqbError('unexpected GET_COMMITMENTS response')
             out += [r[20 * k:20 * k + 20] for k in range(count)]
         return out
 
     def vault(self, v, display=False):
-        r = (self._send if display else self._public_send)(INS_VAULT, int(display), _u32be(v), 'vault')
+        send = self._send if display else self._public_send
+        r = send(INS_VAULT, int(display), _u32be(v), 'vault')
         if len(r) != 66:
             raise PqbError('unexpected GET_VAULT response')
         return {'root': r[:32], 'script_sha256': r[32:64],
@@ -279,7 +281,8 @@ class PqbDevice:
         out = b''
         while True:
             try:
-                r = self._public_send(INS_SCRIPT, 0, _u32be(v) + struct.pack('>H', len(out)), 'script')
+                r = self._public_send(INS_SCRIPT, 0, _u32be(v) + struct.pack('>H', len(out)),
+                                      'script')
             except DeviceError as e:
                 # A script whose length is a multiple of 250 ends with an out-of-range read.
                 if e.sw == 0x6A80 and out and len(out) % 250 == 0:
@@ -290,7 +293,8 @@ class PqbDevice:
                 return out
 
     def deposit(self, v, display=False):
-        r = (self._send if display else self._public_send)(INS_DEPOSIT, int(display), _u32be(v), 'deposit address')
+        send = self._send if display else self._public_send
+        r = send(INS_DEPOSIT, int(display), _u32be(v), 'deposit address')
         n = r[33]
         return {'pubkey': r[:33], 'address': r[34:34 + n].decode()}
 
@@ -301,7 +305,7 @@ class PqbDevice:
 
     def allocate(self):
         """Reserve the next vault index on the device (the user approves there)."""
-        r = self._send(INS_ALLOCATE, 0, b'', 'allocate')
+        r = self._public_send(INS_ALLOCATE, 0, b'', 'allocate')
         return {'v': struct.unpack('>I', r[:4])[0], 'root': r[4:36], 'script_sha256': r[36:68]}
 
     # --- solver data -----------------------------------------------------------------------
@@ -340,8 +344,8 @@ class PqbDevice:
         A sweep has one output, the vault's script; the device records the funding."""
         version, ins, outputs, n_out, locktime = parse_tx(tx)
         what = 'sweep' if sweep else 'refund'
-        self._send(INS_SIGN_DEPOSIT, 0, bytes([1 if sweep else 2]) + _u32be(v)
-                   + struct.pack('<II', version, locktime) + bytes([len(ins), n_out]), what)
+        self._public_send(INS_SIGN_DEPOSIT, 0, bytes([1 if sweep else 2]) + _u32be(v)
+                          + struct.pack('<II', version, locktime) + bytes([len(ins), n_out]), what)
         for txid, vout, _, seq in ins:
             prev = strip_witness(prev_txs[txid[::-1].hex()])
             self._send(INS_SIGN_DEPOSIT, 1, txid + struct.pack('<II', vout, seq), what)
@@ -360,9 +364,10 @@ class PqbDevice:
         txid, vout, _, seq = ins[0]
         if len(round0) != 8 or len(round1) != 9 or len(picks) != 3:
             raise PqbError('a disclosure is 8 + 9 table indices and 3 menu picks')
-        self._send(INS_WITHDRAW, 0, _u32be(v) + struct.pack('<I', version) + txid
-                   + struct.pack('<III', vout, seq, locktime) + bytes([n_out]) + bytes(round0)
-                   + bytes(round1) + bytes(picks), 'withdraw')
+        self._public_send(INS_WITHDRAW, 0, _u32be(v) + struct.pack('<I', version) + txid
+                          + struct.pack('<III', vout, seq, locktime) + bytes([n_out])
+                          + bytes(round0)
+                          + bytes(round1) + bytes(picks), 'withdraw')
         self._stream(INS_WITHDRAW, 1, strip_witness(prev_tx), 'withdraw')
         self._stream(INS_WITHDRAW, 2, outputs, 'withdraw')
         self._send(INS_WITHDRAW, 3, b'', 'withdraw')

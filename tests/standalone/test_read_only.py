@@ -9,7 +9,7 @@ import struct
 import pytest
 from application_client import fixtures as fx
 from application_client import pqb
-from application_client.bitcoin import sha256
+from application_client.bitcoin import TxOut, sha256
 from application_client.flows import choose, generic_review, refused
 from application_client.pqb_command_sender import Errors, Ins, PqbCommandSender, Status, idx
 from ragger.error import ExceptionRAPDU
@@ -83,6 +83,18 @@ def test_public_export_requires_approval_and_can_be_revoked(backend, device, nav
     assert client.unpack_vault(client.get_async_response().data).root == ROOT_0
     backend.wait_for_home_screen()
 
+    with pytest.raises(ExceptionRAPDU) as e:
+        with client.get_deposit_address_display(0):
+            generic_review(device, navigator, "OK", True)
+    assert e.value.status == Errors.SW_VAULT_STATE
+    backend.wait_for_home_screen()
+
+    with pytest.raises(ExceptionRAPDU) as e:
+        with client.retire(0):
+            choose(device, navigator, True, ("Retire", "Cancel"))
+    assert e.value.status == Errors.SW_VAULT_STATE
+    backend.wait_for_home_screen()
+
     with client.authorize_public_export():
         choose(device, navigator, True, ("Share for 10 min", "Reject"))
     backend.wait_for_home_screen()
@@ -102,6 +114,35 @@ def test_rejected_public_export_clears_an_existing_grant(backend, device, naviga
         with client.authorize_public_export():
             choose(device, navigator, False, ("Share for 10 min", "Reject"))
     assert e.value.status == Errors.SW_DENY
+    backend.wait_for_home_screen()
+    refused(Errors.SW_PUBLIC_EXPORT_UNAUTHORIZED, client.get_state)
+
+
+def test_public_export_expires_without_extending_on_reads(backend, device, navigator):
+    client = PqbCommandSender(backend)
+    with client.authorize_public_export():
+        choose(device, navigator, True, ("Share for 10 min", "Reject"))
+    backend.wait_for_home_screen()
+    backend.pause_ticker()
+    try:
+        for _ in range(3000):
+            backend.send_tick()
+        assert client.get_state().wallet_id == WALLET_ID
+        for _ in range(3001):
+            backend.send_tick()
+        refused(Errors.SW_PUBLIC_EXPORT_UNAUTHORIZED, client.get_state)
+    finally:
+        backend.resume_ticker()
+
+
+def test_review_clears_export_grant_before_blocking(backend, device, navigator):
+    client = PqbCommandSender(backend)
+    with client.authorize_public_export():
+        choose(device, navigator, True, ("Share for 10 min", "Reject"))
+    backend.wait_for_home_screen()
+    assert client.get_state().wallet_id == WALLET_ID
+    with client.get_vault_display(0):
+        generic_review(device, navigator, "OK", True)
     backend.wait_for_home_screen()
     refused(Errors.SW_PUBLIC_EXPORT_UNAUTHORIZED, client.get_state)
 
@@ -132,9 +173,7 @@ def test_read_only_refusals(backend):
     refused(Errors.SW_WRONG_DATA_LENGTH, send, Ins.GET_STATE, 1, b"\x00\x00")
     # ALLOCATE takes no data.
     refused(Errors.SW_WRONG_DATA_LENGTH, send, Ins.ALLOCATE, 0, b"\x00")
-    # The vault's state refuses these before any screen.
-    refused(Errors.SW_VAULT_STATE, send, Ins.GET_DEPOSIT_ADDRESS, 1, idx(0))
-    refused(Errors.SW_VAULT_STATE, send, Ins.RETIRE, 0, idx(0))
+    # State-dependent refusals require an individual device review.
 
 
 def test_reveal_read_without_approval(backend):
@@ -171,3 +210,15 @@ def test_session_start_refusals(backend):
     # WITHDRAW START: 73 bytes.
     refused(Errors.SW_WRONG_DATA_LENGTH, send, Ins.WITHDRAW, 0, bytes(72))
     refused(Errors.SW_WRONG_DATA_LENGTH, send, Ins.WITHDRAW, 0, bytes(74))
+
+
+def test_transaction_matching_needs_export_consent(backend):
+    client = PqbCommandSender(backend)
+    refused(Errors.SW_PUBLIC_EXPORT_UNAUTHORIZED, client.send, Ins.ALLOCATE)
+    deposit_start = b"\x01" + idx(0) + struct.pack("<II", 2, 0) + b"\x01\x01"
+    refused(Errors.SW_PUBLIC_EXPORT_UNAUTHORIZED, client.send, Ins.SIGN_DEPOSIT, 0,
+            deposit_start)
+    prev = fx.funding(fx.script(4), 50_000, 0x24)
+    req = fx.withdrawal(4, prev, 0, [TxOut(48_000, fx.P2TR_DESTINATION)])
+    refused(Errors.SW_PUBLIC_EXPORT_UNAUTHORIZED, client.send, Ins.WITHDRAW, 0,
+            req.start())

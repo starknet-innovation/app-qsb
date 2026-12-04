@@ -112,10 +112,16 @@ pub fn get_deposit_address(
     };
     let script = p2wpkh(&hash160::<DeviceHashes>(&pubkey));
     let address = address::from_script::<DeviceHashes>(&script)?;
-    if display {
+    let standing = if display {
+        Some(record::standing(&Nvm, &crypto::wallet_id()?, v)?)
+    } else {
+        None
+    };
+    let comm = command.into_comm();
+    if let Some(standing) = standing {
         // Shown as a place to pay only while the vault can take its one funding.
         let open = matches!(
-            record::standing(&Nvm, &crypto::wallet_id()?, v)?,
+            &standing,
             Standing::Recorded(Record {
                 state: State::Allocated,
                 funding: None,
@@ -124,10 +130,18 @@ pub fn get_deposit_address(
             })
         );
         if !open {
+            // A status-specific refusal before a screen leaks the vault's
+            // allocation state to an untrusted host. Use the same individual
+            // vault review as GET_VAULT before returning it.
+            let root = crypto::vault(v)?.root::<DeviceHashes>();
+            let status = record::status_byte(&standing);
+            let funded = matches!(&standing, Standing::Recorded(r) if r.funding.is_some());
+            if !ui::verify_vault(comm, v, &root, status, funded) {
+                return Err(AppSW::Deny);
+            }
             return Err(AppSW::VaultState);
         }
     }
-    let comm = command.into_comm();
     if display && !ui::verify_deposit_address(comm, v, address.as_str()) {
         return Err(AppSW::Deny);
     }
@@ -193,7 +207,6 @@ pub fn public_export<'a>(
     command: Command<'a>,
     revoke: bool,
     ticks_left: &mut u16,
-    lifetime: u16,
 ) -> Result<CommandResponse<'a>, AppSW> {
     if !command.get_data().is_empty() {
         return Err(AppSW::WrongDataLength);
@@ -207,19 +220,21 @@ pub fn public_export<'a>(
         if !ui::authorize_public_export(comm) {
             return Err(AppSW::Deny);
         }
-        *ticks_left = lifetime;
     }
     Ok(comm.begin_response())
 }
 
-pub fn allocate(command: Command<'_>) -> Result<CommandResponse<'_>, AppSW> {
+pub fn allocate(command: Command<'_>, authorized: bool) -> Result<CommandResponse<'_>, AppSW> {
     if !command.get_data().is_empty() {
         return Err(AppSW::WrongDataLength);
     }
+    if !authorized {
+        return Err(AppSW::ExportNotAuthorized);
+    }
+    let comm = command.into_comm();
     let wallet = crypto::wallet_id()?;
     let mut store = Nvm;
     let existing = record::namespace(&store, &wallet)?;
-    let comm = command.into_comm();
     let ns = match existing {
         Some(ns) => ns,
         None if ui::first_use(comm) => Namespace {
@@ -300,15 +315,15 @@ pub fn allocate(command: Command<'_>) -> Result<CommandResponse<'_>, AppSW> {
 
 pub fn retire(command: Command<'_>) -> Result<CommandResponse<'_>, AppSW> {
     let v = index(command.get_data())?;
+    let comm = command.into_comm();
+    if !ui::retire(comm, v) {
+        return Err(AppSW::Deny);
+    }
     let wallet = crypto::wallet_id()?;
     let mut store = Nvm;
     let (_, mut r) = record::find(&store, &wallet, v)?.ok_or(AppSW::VaultState)?;
     if r.state == State::Retired {
         return Err(AppSW::VaultState);
-    }
-    let comm = command.into_comm();
-    if !ui::retire(comm, v) {
-        return Err(AppSW::Deny);
     }
     match record::namespace(&store, &wallet)? {
         Some(ns) if ns.state == NsState::Fresh => {

@@ -115,7 +115,9 @@ Response: `compressed public key (33) || address length (1) || address (ASCII)`,
 the P2WPKH address of the vault's deposit key `dd`.
 
 With `P1 = 0x01` the address is shown for comparison, and only for a vault that
-is allocated, never disclosed and not yet funded (`0x6A94` otherwise).
+is allocated, never disclosed and not yet funded (`0x6A94` otherwise). For
+other vault states, the device requires an individual vault review before
+returning `0x6A94`; rejecting that review returns `0x6985`.
 
 ## GET_STATE
 
@@ -154,18 +156,26 @@ No data. `P1 = 0x00` asks the user on the device whether to share **all PQB
 vault data** with the connected computer. Approval permits silent
 GET_COMMITMENTS, GET_SCRIPT, GET_STATE, GET_VAULT (`P1 = 0x00`) and
 GET_DEPOSIT_ADDRESS (`P1 = 0x00`) for approximately ten minutes, measured by
-the app's 100 ms event ticker. It does not extend on reads. The grant is held
+the app's 100 ms event ticker. It also permits starting a SIGN_DEPOSIT or
+WITHDRAW session and starting ALLOCATE. The transaction validation compares
+host-supplied outputs with the vault's seed-derived address or script before
+the transaction review. It does not extend on reads. The grant is held
 only in app memory, so closing the app clears it. `P1 = 0x01` revokes the grant
 immediately, without a screen. Rejection clears an existing grant. The timer
-advances when ticker events are handled; it is not a trusted wall clock if the
-event loop is blocked. Clients should handle `0x6A98` by requesting a fresh
-device approval. This grant is separate from MENU_POINTS authorization.
+starts after the approval screen closes and advances when ticker events are
+handled. Entering a blocking review clears the grant before the review begins;
+ALLOCATE consumes the grant before its first-use and final reviews. Clients
+should handle `0x6A98` by requesting a fresh device approval. This grant is
+separate from MENU_POINTS authorization.
 
 ## ALLOCATE
 
 No data. Response: `v (4) || R (32) || script hash (32)`.
 
-Reserves the next index `v` for a new vault: `next_v`, or the first index
+Requires an active [PUBLIC_EXPORT](#public_export) approval before checking this
+seed's allocation state. The grant is cleared when allocation begins because
+the following reviews can block the expiry ticker. It then reserves the next
+index `v`: `next_v`, or the first index
 after it whose vault passes the BIP's DER screen (an index that fails is
 skipped for good; `next_v` moves past it). The host must still check that
 the returned vault's script was never paid, as the BIP requires. If this seed has no
@@ -233,6 +243,7 @@ with qsb-app. The app signs no other message.
 
 The message is 1 to 512 bytes. Intermediate chunks answer `0x9000` with no
 data; a continuation without a first chunk is `0xB001`. After the last byte the
+device first asks whether to check this vault index. If the user agrees, the
 app checks the challenge, line by line:
 
 ```text
@@ -257,9 +268,10 @@ may need a session after funding, for example to follow a withdrawal. Refused
 (`0x6A94`) only for an index a fresh namespace never handed out. Nothing is
 recorded.
 
-The device shows the origin (so the user can spot a phishing site relaying the
+The device then shows the origin (so the user can spot a phishing site relaying the
 real service's challenge), the vault number and fingerprint, the address and the
-expiry. On approval it returns `DER signature || 0x01`, by the deposit key `dd`
+expiry. On approval it returns `compressed deposit public key (33) || address
+length (1) || address (ASCII) || DER signature || 0x01`, by the deposit key `dd`
 over BIP-322's `to_sign` transaction (BIP-143 SIGHASH_ALL, amount 0, RFC 6979,
 low S). The host builds the BIP-322 "simple" signature: the witness
 `[signature, dd public key]`, serialized and base64-encoded; qsb-app verifies it

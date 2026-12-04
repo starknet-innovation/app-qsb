@@ -38,6 +38,10 @@ pub fn handle<'a>(
         _ => return Err(AppSW::BadState),
     };
     let v = collector.v;
+    let comm = command.into_comm();
+    if !ui::authorize_sign_in(comm, v) {
+        return Err(AppSW::Deny);
+    }
 
     // Any vault this seed allocated, whatever its state, and any vault of a
     // seed without history on this device: the owner may need a session to
@@ -57,24 +61,27 @@ pub fn handle<'a>(
             vault.root::<DeviceHashes>(),
         )
     };
-    let pkh = hash160::<DeviceHashes>(&DeviceCurve::pubkey(&dd));
+    let pubkey = DeviceCurve::pubkey(&dd);
+    let pkh = hash160::<DeviceHashes>(&pubkey);
     let script = p2wpkh(&pkh);
     let signed = (|| -> Result<_, AppSW> {
         let address = address::from_script::<DeviceHashes>(&script)?;
         let message = collector.message();
         let challenge = signin::parse(message, address.as_str())?;
-        let comm = command.into_comm();
         if !ui::review_sign_in(comm, &challenge, v, &root, address.as_str()) {
             return Err(AppSW::Deny);
         }
         let digest = signin::sighash::<DeviceHashes>(message, &script, &pkh);
-        Ok((comm, crypto::sign(&dd, &digest)?))
+        Ok((comm, crypto::sign(&dd, &digest)?, address))
     })();
     crypto::wipe(&mut dd);
-    let (comm, signature) = signed?;
+    let (comm, signature, address) = signed?;
     *session = Session::Idle;
     let mut response = comm.begin_response();
     response
+        .append(&pubkey)?
+        .append(&[address.as_str().len() as u8])?
+        .append(address.as_str().as_bytes())?
         .append(signature.as_bytes())?
         .append(&[SIGHASH_ALL])?;
     Ok(response)

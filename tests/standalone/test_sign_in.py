@@ -29,8 +29,16 @@ def challenge(address: str, origin: str = "https://qsb.example.org") -> bytes:
 
 def check(v: int, message: bytes, signature: bytes) -> None:
     pubkey = fx.deposit_pubkey(v)
+    n = signature[33]
+    assert signature[:33] == pubkey
+    assert signature[34:34 + n].decode() == fx.deposit_address(v)
+    signature = signature[34 + n:]
     pkh = hash160(pubkey)
     verify(pubkey, bip322_sighash(message, p2wpkh_script(pkh), pkh), signature)
+
+
+def authorize_sign_in(device, navigator):
+    choose(device, navigator, True, ("Continue", "Cancel"))
 
 
 def test_sign_in(backend, device, navigator, scenario_navigator, test_name):
@@ -38,6 +46,7 @@ def test_sign_in(backend, device, navigator, scenario_navigator, test_name):
     allocate(backend, device, navigator, first=True)
     message = challenge(fx.deposit_address(0))
     with client.sign_in(0, message):
+        authorize_sign_in(device, navigator)
         scenario_navigator.review_approve(test_name=test_name)
     check(0, message, client.get_async_response().data)
     backend.wait_for_home_screen()
@@ -48,6 +57,7 @@ def test_sign_in_reject(backend, device, navigator, scenario_navigator, test_nam
     allocate(backend, device, navigator, first=True)
     with pytest.raises(ExceptionRAPDU) as e:
         with client.sign_in(0, challenge(fx.deposit_address(0))):
+            authorize_sign_in(device, navigator)
             scenario_navigator.review_reject(test_name=test_name)
     assert e.value.status == Errors.SW_DENY
     backend.wait_for_home_screen()
@@ -63,6 +73,7 @@ def test_sign_in_retired_vault(backend, device, navigator, scenario_navigator):
     assert client.get_vault(0).status == Status.RESERVED
     message = challenge(fx.deposit_address(0))
     with client.sign_in(0, message):
+        authorize_sign_in(device, navigator)
         scenario_navigator.review_approve(do_comparison=False)
     check(0, message, client.get_async_response().data)
 
@@ -74,7 +85,7 @@ def test_sign_in_refused(backend, device, navigator):
     address = fx.deposit_address(0)
     with pytest.raises(ExceptionRAPDU) as e:
         with client.sign_in(1, challenge(fx.deposit_address(1))):
-            pass
+            authorize_sign_in(device, navigator)
     assert e.value.status == Errors.SW_VAULT_STATE
     for message in [
         b"Hello World",
@@ -85,17 +96,18 @@ def test_sign_in_refused(backend, device, navigator):
     ]:
         with pytest.raises(ExceptionRAPDU) as e:
             with client.sign_in(0, message):
-                pass
+                authorize_sign_in(device, navigator)
         assert e.value.status == Errors.SW_INVALID_DATA
     # A continuation without a first chunk.
     refused(Errors.SW_BAD_STATE, client.send, Ins.SIGN_IN, 0x80, b"x")
     refused(Errors.SW_WRONG_P1P2, client.send, Ins.SIGN_IN, 0x01, b"")
 
 
-def test_sign_in_no_history(backend, scenario_navigator):
+def test_sign_in_no_history(backend, device, navigator, scenario_navigator):
     """Before any allocation the seed has no history here: any vault may sign in."""
     client = PqbCommandSender(backend)
     message = challenge(fx.deposit_address(3))
     with client.sign_in(3, message):
+        authorize_sign_in(device, navigator)
         scenario_navigator.review_approve(do_comparison=False)
     check(3, message, client.get_async_response().data)

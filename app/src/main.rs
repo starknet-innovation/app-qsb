@@ -253,6 +253,21 @@ extern "C" fn sample_main(_arg0: u32) {
             screen.home();
         }
 
+        // NBGL reviews block the outer event loop (and its expiry ticker).
+        // Never carry an export grant across a review the host can leave open.
+        if matches!(
+            ins,
+            Instruction::GetVault { display: true }
+                | Instruction::GetDepositAddress { display: true }
+                | Instruction::Retire
+                | Instruction::SignIn { .. }
+                | Instruction::SignDeposit(deposit::Step::Review)
+                | Instruction::Withdraw(withdraw::Step::Review)
+                | Instruction::MenuPoints { op: 0 }
+        ) {
+            app.public_export_ticks = 0;
+        }
+
         let outcome = match handle(command, ins, &mut app) {
             Ok(response) => response.send(AppSW::Ok).map(|_| ()).map_err(AppSW::from),
             Err(sw) => {
@@ -283,15 +298,18 @@ extern "C" fn sample_main(_arg0: u32) {
                 }
                 screen.home();
             }
+            Instruction::GetDepositAddress { display: true } if outcome.is_err() => screen.home(),
             Instruction::Allocate if reviewed => {
                 ui::message(comm, if ok { "Vault created" } else { "Rejected" }, ok);
                 screen.home();
             }
             Instruction::Allocate if outcome == Err(AppSW::Continuity) => screen.home(),
+            Instruction::Allocate if outcome.is_err() => screen.home(),
             Instruction::Retire if reviewed => {
                 ui::message(comm, if ok { "Vault retired" } else { "Cancelled" }, ok);
                 screen.home();
             }
+            Instruction::Retire if outcome.is_err() => screen.home(),
             Instruction::MenuPoints { op: 0 } if reviewed => {
                 ui::message(comm, if ok { "Export approved" } else { "Cancelled" }, ok);
                 screen.home();
@@ -307,6 +325,11 @@ extern "C" fn sample_main(_arg0: u32) {
                     ok,
                 );
                 screen.home();
+                // Start the ten-minute clock only after all blocking review
+                // screens are complete.
+                if ok {
+                    app.public_export_ticks = PUBLIC_EXPORT_TICKS;
+                }
             }
             Instruction::SignDeposit(deposit::Step::Review) if ok => screen.signing(),
             Instruction::SignDeposit(deposit::Step::Review) if reviewed => {
@@ -324,6 +347,7 @@ extern "C" fn sample_main(_arg0: u32) {
                 ui::status(comm, StatusType::Message, ok);
                 screen.home();
             }
+            Instruction::SignIn { .. } if outcome.is_err() => screen.home(),
             // Approved: the host reads the secrets behind a spinner.
             Instruction::Withdraw(withdraw::Step::Review) if ok => screen.disclosing(),
             Instruction::Withdraw(withdraw::Step::Review) if reviewed => {
@@ -370,19 +394,26 @@ fn handle<'a>(
         Instruction::GetState { record } => {
             vault::get_state(command, record, app.public_export_ticks > 0)
         }
-        Instruction::PublicExport { revoke } => vault::public_export(
-            command,
-            revoke,
-            &mut app.public_export_ticks,
-            PUBLIC_EXPORT_TICKS,
-        ),
-        Instruction::Allocate => vault::allocate(command),
-        Instruction::Retire => vault::retire(command),
-        Instruction::SignDeposit(step) => deposit::handle(command, step, &mut app.session),
-        Instruction::SignIn { first } => sign_in::handle(command, first, &mut app.session),
-        Instruction::Withdraw(step) => {
-            withdraw::handle(command, step, &mut app.session, &mut app.approved)
+        Instruction::PublicExport { revoke } => {
+            vault::public_export(command, revoke, &mut app.public_export_ticks)
         }
+        Instruction::Allocate => {
+            let authorized = app.public_export_ticks > 0;
+            app.public_export_ticks = 0;
+            vault::allocate(command, authorized)
+        }
+        Instruction::Retire => vault::retire(command),
+        Instruction::SignDeposit(step) => {
+            deposit::handle(command, step, &mut app.session, app.public_export_ticks > 0)
+        }
+        Instruction::SignIn { first } => sign_in::handle(command, first, &mut app.session),
+        Instruction::Withdraw(step) => withdraw::handle(
+            command,
+            step,
+            &mut app.session,
+            &mut app.approved,
+            app.public_export_ticks > 0,
+        ),
         Instruction::RevealRead { chunk } => {
             withdraw::reveal_read(command, chunk, &mut app.approved)
         }

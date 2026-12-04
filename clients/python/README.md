@@ -18,8 +18,10 @@ this package needs GitHub access to it (your own credentials locally; in CI, a
 read-only token in the `PQB_REPO_TOKEN` secret, without which the job is
 skipped).
 
-**Vault data export.** On the first silent vault read, `PqbDevice` requests a
-ten-minute approval on the device and requests another if the grant expires.
+**Vault data export.** On the first silent vault read or the start of allocation,
+deposit signing or withdrawal, `PqbDevice` requests a ten-minute approval on
+the device and requests another if the grant expires. Allocation consumes the
+grant, so a later silent read requests another approval.
 Call `dev.revoke_public_export()` to end the grant early. This approval is
 separate from solver menu point authorization.
 

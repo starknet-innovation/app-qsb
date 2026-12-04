@@ -6,8 +6,12 @@ hold the device path to that against FakeDevice (the app's protocol over pqb's o
 with $PQB_SPECULOS set to a Speculos API URL running the app, against the real app.
 """
 import hashlib
+import json
 import os
+import time
 import unittest
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from pqb import _research  # noqa: F401
@@ -198,13 +202,53 @@ SPECULOS_MNEMONIC = ('glory promote mansion idle axis finger extra february unco
 class TestRealApp(unittest.TestCase):
     """Read-only checks against the real app: its derivation is pqb's."""
 
+    @staticmethod
+    def approve_export():
+        """Drive the Nano Speculos choice while a client call waits for APDU approval."""
+        base = SPECULOS.rstrip('/')
+
+        def screen():
+            with urllib.request.urlopen(base + '/events?currentscreenonly=true', timeout=5) as r:
+                return [event['text'] for event in json.load(r)['events']]
+
+        def press(button):
+            req = urllib.request.Request(
+                base + '/button/' + button,
+                data=json.dumps({'action': 'press-and-release'}).encode(),
+                headers={'Content-Type': 'application/json'},
+            )
+            with urllib.request.urlopen(req, timeout=5):
+                pass
+
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if any('Share ALL PQB vault' in line for line in screen()):
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError('export approval prompt did not appear')
+        for _ in range(20):
+            if any('Share for 10 min' in line for line in screen()):
+                press('both')
+                return
+            press('right')
+            time.sleep(0.1)
+        raise AssertionError('export approval button did not appear')
+
     def test_the_apps_vaults_are_pqb_vaults(self):
-        dev = PqbDevice(SpeculosTransport(SPECULOS))
+        dev = PqbDevice(SpeculosTransport(SPECULOS, timeout=30))
         root = bip85.root_from_text(SPECULOS_MNEMONIC, passphrase='')
         for v in (0, 5):
             entropy, _, _ = bip85.child(root, v)
             seed = bip85.vault_seed(entropy, 'PQB', True, 'main', version='v1')
-            self.assertEqual(lock_from_device(dev, v).script, Lock.build(get(), seed).script)
+            if v == 0:
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    result = pool.submit(lock_from_device, dev, v)
+                    self.approve_export()
+                    lock = result.result(timeout=30)
+            else:
+                lock = lock_from_device(dev, v)
+            self.assertEqual(lock.script, Lock.build(get(), seed).script)
 
 
 class TestPublicExport(unittest.TestCase):

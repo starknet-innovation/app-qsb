@@ -70,12 +70,16 @@ pub fn handle<'a>(
     command: Command<'a>,
     step: Step,
     current: &mut Session,
+    export_authorized: bool,
 ) -> Result<CommandResponse<'a>, AppSW> {
     let data = command.get_data();
     match step {
         Step::Start => {
             *current = Session::Idle;
             let start = parse_start(data)?;
+            if !export_authorized {
+                return Err(AppSW::ExportNotAuthorized);
+            }
             let vault = crypto::vault(start.v)?;
             let key = vault.deposit_key::<DeviceHashes>();
             let pubkey = DeviceCurve::pubkey(&key);

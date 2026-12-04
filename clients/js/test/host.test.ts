@@ -259,6 +259,69 @@ test("silent vault reads request approval, renew expired approval, and can revok
   assert.deepEqual(sent.slice(-2), [[0x15, 0], [0x14, 0]]);
 });
 
+test("allocation consumes export approval and the next silent read renews it", async () => {
+  const sent: [number, number][] = [];
+  let approved = false;
+  const app = new PqbApp({
+    async send(_c, ins, p1) {
+      sent.push([ins, p1]);
+      if (ins === 0x15) {
+        approved = p1 === 0;
+        return ok();
+      }
+      if (ins === 0x20) {
+        if (!approved) return sw(0x6a98);
+        approved = false;
+        return ok(new Uint8Array(68));
+      }
+      if (ins === 0x14) return approved ? ok(new Uint8Array(23)) : sw(0x6a98);
+      return sw(0x6d00);
+    },
+  });
+  await app.getState();
+  await app.allocate();
+  await app.getState();
+  assert.deepEqual(sent, [[0x15, 0], [0x14, 0], [0x20, 0], [0x14, 0], [0x15, 0], [0x14, 0]]);
+});
+
+test("concurrent reads share one approval and revocation cancels a pending read", async () => {
+  let release!: (response: Buffer) => void;
+  const approval = new Promise<Buffer>((resolve) => { release = resolve; });
+  const sent: [number, number][] = [];
+  const app = new PqbApp({
+    async send(_c, ins, p1) {
+      sent.push([ins, p1]);
+      if (ins === 0x15 && p1 === 0) return approval;
+      if (ins === 0x14 || ins === 0x15 && p1 === 1) return ok(new Uint8Array(ins === 0x14 ? 23 : 0));
+      return sw(0x6d00);
+    },
+  });
+  const first = app.getState();
+  const second = app.getState();
+  assert.deepEqual(sent, [[0x15, 0]]);
+  release(ok());
+  await Promise.all([first, second]);
+  assert.deepEqual(sent, [[0x15, 0], [0x14, 0], [0x14, 0]]);
+
+  let releaseSecond!: (response: Buffer) => void;
+  const pending = new Promise<Buffer>((resolve) => { releaseSecond = resolve; });
+  const sentSecond: [number, number][] = [];
+  const revoked = new PqbApp({
+    async send(_c, ins, p1) {
+      sentSecond.push([ins, p1]);
+      if (ins === 0x15 && p1 === 0) return pending;
+      if (ins === 0x15 && p1 === 1) return ok();
+      return ok(new Uint8Array(23));
+    },
+  });
+  const read = revoked.getState();
+  const revoke = revoked.revokePublicExport();
+  releaseSecond(ok());
+  await assert.rejects(read, /revoked/);
+  await revoke;
+  assert.deepEqual(sentSecond, [[0x15, 0], [0x15, 1]]);
+});
+
 test("a command refused during a status screen (0x6901) is resent", async () => {
   const replies = [sw(0x6901), sw(0x6901), ok(Buffer.from([0, 1, 0, ...Buffer.from("PQB-v1")]))];
   let calls = 0;
@@ -323,9 +386,9 @@ test("withdraw streams the request, reads chunks 0..4 and verifies them", async 
   assert.equal(steps.filter((x) => x === "40/1").length, Math.ceil(stripWitness(withdrawRequest().prevTx).length / 255));
   assert.deepEqual(
     steps.filter((x, i) => x !== steps[i - 1]),
-    ["40/0", "40/1", "40/2", "40/3", "41/0", "41/1", "41/2", "41/3", "41/4"],
+    ["15/0", "40/0", "40/1", "40/2", "40/3", "41/0", "41/1", "41/2", "41/3", "41/4"],
   );
-  const startData = d.sent[0][2];
+  const startData = d.sent[1][2];
   assert.equal(startData.length, 2 * 73);
   assert.equal(startData.slice(0, 8), "00000003");
   assert.equal(r.round0Preimages.length, 8);
@@ -519,12 +582,13 @@ test("signSweep streams START, INPUT + PREVTX per input, OUTPUTS, REVIEW and one
   });
   const sigs = await app.signSweep(9, sweep, [segwit, other]);
   assert.deepEqual(sigs, [sig, sig]);
-  assert.ok(sent.every(([ins]) => ins === 0x30));
-  assert.equal(sent[0][2], "01" + "00000009" + "02000000" + "00000000" + "0201");
-  const steps = sent.map(([, p1]) => p1).filter((p, i, a) => p !== a[i - 1]);
+  assert.deepEqual(sent[0].slice(0, 2), [0x15, 0]);
+  const depositCalls = sent.filter(([ins]) => ins === 0x30);
+  assert.equal(depositCalls[0][2], "01" + "00000009" + "02000000" + "00000000" + "0201");
+  const steps = depositCalls.map(([, p1]) => p1).filter((p, i, a) => p !== a[i - 1]);
   assert.deepEqual(steps, [0, 1, 2, 1, 2, 3, 4, 5]);
-  assert.equal(sent[1][2], hex(sha256(sha256(other))) + "01000000" + "fdffffff");
-  assert.equal(sent.filter(([, p1]) => p1 === 2).map(([, , d]) => d).join("").length, 2 * (other.length + legacy.length));
+  assert.equal(depositCalls[1][2], hex(sha256(sha256(other))) + "01000000" + "fdffffff");
+  assert.equal(depositCalls.filter(([, p1]) => p1 === 2).map(([, , d]) => d).join("").length, 2 * (other.length + legacy.length));
   // A sweep has exactly one output; a missing previous transaction is caught before anything is sent.
   sent.length = 0;
   await assert.rejects(app.signSweep(9, sweep, [other]), /previous transaction/);
@@ -541,8 +605,9 @@ test("signIn streams vault, length and challenge, and builds the BIP-322 witness
   const app = new PqbApp({
     async send(_c, ins, p1, _p2, data = Buffer.alloc(0)) {
       sent.push([ins, p1, data.toString("hex")]);
-      if (ins === 0x13) return ok(Buffer.concat([Buffer.from(pub), Buffer.from([address.length]), Buffer.from(address)]));
-      return ok(ins === 0x31 && sent.filter(([i]) => i === 0x31).length === 2 ? sig : new Uint8Array());
+      return ok(ins === 0x31 && sent.filter(([i]) => i === 0x31).length === 2
+        ? Buffer.concat([Buffer.from(pub), Buffer.from([address.length]), Buffer.from(address), Buffer.from(sig)])
+        : new Uint8Array());
     },
   });
   const message = "x".repeat(300);
@@ -552,6 +617,7 @@ test("signIn streams vault, length and challenge, and builds the BIP-322 witness
   const witness = Buffer.from(r.bip322, "base64");
   assert.deepEqual(witness, Buffer.concat([Buffer.from([2, sig.length]), Buffer.from(sig), Buffer.from([33]), Buffer.from(pub)]));
   const signIn = sent.filter(([ins]) => ins === 0x31);
+  assert.equal(sent.some(([ins]) => ins === 0x13 || ins === 0x15), false);
   assert.deepEqual(signIn.map(([, p1]) => p1), [0x00, 0x80]);
   assert.equal(signIn[0][2].slice(0, 12), "00000005" + "012c");
   assert.equal(signIn.map(([, , d]) => d).join("").length, 2 * (6 + 300));
