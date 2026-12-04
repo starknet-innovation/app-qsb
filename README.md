@@ -146,8 +146,11 @@ The TypeScript client likewise requires a `ChainReader` as the fourth argument
 to `PqbApp.withdraw`. `bitcoinCoreChain(rpc)` adapts an authenticated Bitcoin
 Core RPC caller: it checks mainnet, initial sync status and header lag with `getblockchaininfo`,
 then calls `gettxout(txid, vout, true)` so an output spent in the mempool is
-rejected. The caller supplies and protects its own RPC credentials, and must
-ensure the node's chain view is current.
+rejected. Readers must report whether the output is coinbase; the JS gate
+requires 100 confirmations for those outputs. The Python adapter conservatively
+rejects all direct coinbase funding because its pqb backends expose no common
+trusted tip height for a maturity check. The caller supplies and protects its
+own RPC credentials, and must ensure the node's chain view is current.
 
 ## Layout
 

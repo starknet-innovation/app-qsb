@@ -33,6 +33,9 @@ output is confirmed and unspent on mainnet, including its amount and script,
 before sending `WITHDRAW START`. A missing reader, reader error, spent output,
 or disagreement fails closed. The caller must trust the backend's network
 identity and current chain view; the device itself has no chain view.
+Direct coinbase funding is rejected, including mature outputs: these pqb
+backends expose the funding height but no common trusted tip height for a
+maturity check.
 This check does not replace the BIP's vault directory, allocation check,
 or restoration procedure described in the top-level README.
 

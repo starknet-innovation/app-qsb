@@ -174,7 +174,11 @@ def verify_funding_on_chain(chain, prev_tx, txid, vout, expected_script):
     raw = strip_witness(prev_tx)
     if sha256d(raw) != txid:
         raise PqbError('the previous transaction does not match the withdrawal outpoint')
-    _, _, outputs, count, _ = parse_tx(raw)
+    _, inputs, outputs, count, _ = parse_tx(raw)
+    # pqb's NodeChain and EsploraChain do not expose a common trusted tip height,
+    # so their height-only UTXO rows cannot establish coinbase maturity.
+    if len(inputs) == 1 and inputs[0][0] == bytes(32) and inputs[0][1] == 0xFFFFFFFF:
+        raise PqbError('coinbase funding is unsupported: maturity cannot be verified')
     if not 0 <= vout < count:
         raise PqbError('the withdrawal outpoint is absent from the previous transaction')
     pos = 0

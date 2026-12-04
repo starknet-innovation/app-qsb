@@ -334,17 +334,26 @@ export class PqbApp {
    */
   async withdraw(v: number, request: WithdrawRequest, commitments: Uint8Array[], chain: ChainReader): Promise<WithdrawResult> {
     checkVault(v);
-    checkRequest(request);
-    if (request.outputs.length < 1 || request.outputs.length > 4) throw new Error("A withdrawal has 1 to 4 outputs.");
-    const prev = stripWitness(request.prevTx);
-    const prevOut = parseTx(prev).outputs[request.vout];
-    if (!prevOut || !equalBytes(prevOut.script, vaultScript(commitments)))
+    // Nothing supplied by the caller may change while the chain request or APDUs await.
+    const pinned: WithdrawRequest = {
+      round0: Array.from(request.round0), round1: Array.from(request.round1),
+      picks: Array.from(request.picks) as [number, number, number],
+      prevTx: Uint8Array.from(request.prevTx), vout: request.vout, version: request.version,
+      sequence: request.sequence, lockTime: request.lockTime,
+      outputs: request.outputs.map(({ amount, script }) => ({ amount, script: Uint8Array.from(script) })),
+    };
+    const pinnedCommitments = commitments.map((c) => Uint8Array.from(c));
+    checkRequest(pinned);
+    if (pinned.outputs.length < 1 || pinned.outputs.length > 4) throw new Error("A withdrawal has 1 to 4 outputs.");
+    const prev = stripWitness(pinned.prevTx);
+    const prevOut = parseTx(prev).outputs[pinned.vout];
+    if (!prevOut || !equalBytes(prevOut.script, vaultScript(pinnedCommitments)))
       throw new Error("The previous transaction's output is not this vault's script.");
     const prevTxid = txidInternal(prev);
-    await assertConfirmedUnspentFunding(chain, prevTxid, request.vout, prevOut.script, prevOut.amount);
-    const transaction = withdrawalTx({ ...request, prevTxid });
+    await assertConfirmedUnspentFunding(chain, prevTxid, pinned.vout, prevOut.script, prevOut.amount);
+    const transaction = withdrawalTx({ ...pinned, prevTxid });
     const binding = sha256(transaction);
-    const digest = disclosureDigest(request, binding);
+    const digest = disclosureDigest(pinned, binding);
 
     const W = WITHDRAW_STEP;
     await this.exchange(
@@ -352,24 +361,24 @@ export class PqbApp {
       W.START,
       concat(
         u32be(v),
-        u32le(request.version),
+        u32le(pinned.version),
         prevTxid,
-        u32le(request.vout),
-        u32le(request.sequence),
-        u32le(request.lockTime),
-        Uint8Array.of(request.outputs.length),
-        Uint8Array.from(request.round0),
-        Uint8Array.from(request.round1),
-        Uint8Array.from(request.picks),
+        u32le(pinned.vout),
+        u32le(pinned.sequence),
+        u32le(pinned.lockTime),
+        Uint8Array.of(pinned.outputs.length),
+        Uint8Array.from(pinned.round0),
+        Uint8Array.from(pinned.round1),
+        Uint8Array.from(pinned.picks),
       ),
     );
     await this.stream(INS.WITHDRAW, W.PREVTX, prev);
-    await this.stream(INS.WITHDRAW, W.OUTPUTS, serializeOutputs(request.outputs));
+    await this.stream(INS.WITHDRAW, W.OUTPUTS, serializeOutputs(pinned.outputs));
     await this.exchange(INS.WITHDRAW, W.REVIEW);
     const chunks: Uint8Array[] = [];
     for (let chunk = 0; chunk <= 4; chunk++) chunks.push(await this.exchange(INS.REVEAL_READ, chunk));
     const response = parseReveal(chunks);
-    verifyDisclosure(commitments, request, transaction, response);
+    verifyDisclosure(pinnedCommitments, pinned, transaction, response);
     return { ...response, transaction, binding, digest };
   }
 

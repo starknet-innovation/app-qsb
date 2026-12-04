@@ -8,6 +8,7 @@ import {
   DisclosureError,
   PqbApp,
   PqbStatusError,
+  INS,
   commitmentRoot,
   commitmentsFromScript,
   disclosureDigest,
@@ -262,7 +263,7 @@ const fundingTx = (script: Uint8Array, amount: bigint) =>
 
 const REQUEST: DisclosureRequest = { round0: [0, 3, 9, 20, 40, 60, 80, 108], round1: [1, 2, 4, 5, 6, 7, 8, 10, 107], picks: [11, 0, 15] };
 const withdrawRequest = () => ({
-  ...REQUEST,
+  round0: REQUEST.round0.slice(), round1: REQUEST.round1.slice(), picks: REQUEST.picks.slice() as [number, number, number],
   prevTx: fundingTx(vaultScript(CS), 100_000n),
   vout: 0,
   version: 2,
@@ -274,13 +275,14 @@ const withdrawRequest = () => ({
   ],
 });
 
-const chain = (changes: Partial<{ network: string; confirmations: number; script: Uint8Array; amount: bigint; missing: boolean }> = {}): ChainReader => ({
+const chain = (changes: Partial<{ network: string; confirmations: number; coinbase: boolean; script: Uint8Array; amount: bigint; missing: boolean }> = {}): ChainReader => ({
   async network() { return changes.network ?? "main"; },
   async unspentOutput(txid, vout) {
     assert.equal(txid, txidOf(withdrawRequest().prevTx));
     assert.equal(vout, 0);
     return changes.missing ? null : {
       confirmations: changes.confirmations ?? 1,
+      coinbase: changes.coinbase ?? false,
       script: changes.script ?? vaultScript(CS),
       amount: changes.amount ?? 100_000n,
     };
@@ -289,7 +291,8 @@ const chain = (changes: Partial<{ network: string; confirmations: number; script
 
 test("withdraw requires exact confirmed unspent mainnet funding before any APDU", async () => {
   for (const bad of [undefined, chain({ network: "regtest" }), chain({ confirmations: 0 }),
-    chain({ missing: true }), chain({ script: unhex("51") }), chain({ amount: 99_999n })]) {
+    chain({ missing: true }), chain({ script: unhex("51") }), chain({ amount: 99_999n }),
+    chain({ coinbase: true, confirmations: 99 })]) {
     const d = device();
     await assert.rejects(new PqbApp(d).withdraw(3, withdrawRequest(), CS, bad as ChainReader));
     assert.deepEqual(d.sent, []);
@@ -302,7 +305,7 @@ test("Bitcoin Core adapter checks node sync and mempool-aware UTXO data", async 
     calls.push([method, params]);
     return method === "getblockchaininfo"
       ? { chain: "main", initialblockdownload: false, blocks: 100, headers: 100 }
-      : { confirmations: 2, value: 0.001, scriptPubKey: { hex: hex(vaultScript(CS)) } };
+      : { confirmations: 2, coinbase: false, value: 0.001, scriptPubKey: { hex: hex(vaultScript(CS)) } };
   });
   const d = device();
   await new PqbApp(d).withdraw(3, withdrawRequest(), CS, reader);
@@ -312,6 +315,75 @@ test("Bitcoin Core adapter checks node sync and mempool-aware UTXO data", async 
   const stopped = device();
   await assert.rejects(new PqbApp(stopped).withdraw(3, withdrawRequest(), CS, unsynced), /not synchronized/);
   assert.deepEqual(stopped.sent, []);
+});
+
+test("Bitcoin Core adapter fails closed on absent, immature and malformed RPC results", async () => {
+  const goodInfo = { chain: "main", initialblockdownload: false, blocks: 100, headers: 100 };
+  const goodOut = { confirmations: 1, coinbase: false, value: 0.001, scriptPubKey: { hex: hex(vaultScript(CS)) } };
+  const cases: [string, unknown, unknown][] = [
+    ["wrong network", { ...goodInfo, chain: "regtest" }, goodOut],
+    ["header lag", { ...goodInfo, headers: 101 }, goodOut],
+    ["initial download", { ...goodInfo, initialblockdownload: true }, goodOut],
+    ["missing output", goodInfo, null],
+    ["unconfirmed output", goodInfo, { ...goodOut, confirmations: 0 }],
+    ["immature coinbase", goodInfo, { ...goodOut, coinbase: true, confirmations: 99 }],
+    ["missing coinbase flag", goodInfo, { confirmations: 1, value: 0.001, scriptPubKey: goodOut.scriptPubKey }],
+    ["malformed amount", goodInfo, { ...goodOut, value: "0.001" }],
+    ["malformed script", goodInfo, { ...goodOut, scriptPubKey: { hex: "not hex" } }],
+  ];
+  for (const [label, info, out] of cases) {
+    const d = device();
+    const reader = bitcoinCoreChain(async (method) => method === "getblockchaininfo" ? info : out);
+    await assert.rejects(new PqbApp(d).withdraw(3, withdrawRequest(), CS, reader), label);
+    assert.deepEqual(d.sent, [], label);
+  }
+  for (const [value, sats] of [[0.00000001, 1n], [123.45678901, 12_345_678_901n], [21_000_000, 2_100_000_000_000_000n]] as const) {
+    const reader = bitcoinCoreChain(async (method) => method === "getblockchaininfo" ? goodInfo : { ...goodOut, value });
+    assert.equal((await reader.unspentOutput("00".repeat(32), 0))?.amount, sats);
+  }
+  const mature = bitcoinCoreChain(async (method) => method === "getblockchaininfo"
+    ? goodInfo : { ...goodOut, coinbase: true, confirmations: 100 });
+  await new PqbApp(device()).withdraw(3, withdrawRequest(), CS, mature);
+});
+
+test("withdraw uses one immutable request snapshot across chain awaits and APDUs", async () => {
+  const request = withdrawRequest();
+  request.prevTx = Buffer.from(request.prevTx);
+  request.outputs[0].script = Buffer.from(request.outputs[0].script);
+  const commitments = CS.map((c) => Buffer.from(c));
+  const expected = withdrawalTx({ ...request, prevTxid: unhex(txidOf(request.prevTx)).reverse() });
+  let release!: () => void;
+  let entered!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const lookup = new Promise<void>((resolve) => { entered = resolve; });
+  const reader: ChainReader = {
+    async network() { return "main"; },
+    async unspentOutput(txid, vout) {
+      assert.equal(txid, txidOf(withdrawRequest().prevTx));
+      assert.equal(vout, 0);
+      entered();
+      await pending;
+      return { confirmations: 1, coinbase: false, script: vaultScript(CS), amount: 100_000n };
+    },
+  };
+  const d = device();
+  const resultPromise = new PqbApp(d).withdraw(3, request, commitments, reader);
+  await lookup;
+  request.vout = 1;
+  request.version = 3;
+  request.sequence = 0;
+  request.lockTime = 0;
+  request.prevTx.fill(0);
+  request.round0[0] = 77;
+  request.round1[0] = 77;
+  request.picks[0] = 0;
+  request.outputs[0].amount = 1n;
+  request.outputs[0].script.fill(0);
+  commitments[0][0] ^= 1;
+  release();
+  assert.deepEqual((await resultPromise).transaction, expected);
+  assert.equal(d.sent[0][0], INS.WITHDRAW);
+  assert.equal(d.sent[0][1], 0);
 });
 
 test("withdraw streams the request, reads chunks 0..4 and verifies them", async () => {

@@ -3,7 +3,8 @@ import { equalBytes, fromHex, toHex } from "./tx.js";
 /** A trusted, current mainnet view of an outpoint. Transaction IDs use display order. */
 export interface ChainReader {
   network(): Promise<string>;
-  unspentOutput(txid: string, vout: number): Promise<{ confirmations: number; script: Uint8Array; amount: bigint } | null>;
+  /** Coinbase outputs need at least 100 confirmations; this flag must be accurate. */
+  unspentOutput(txid: string, vout: number): Promise<{ confirmations: number; coinbase: boolean; script: Uint8Array; amount: bigint } | null>;
 }
 
 /** Check the funding outpoint before asking the device to disclose anything. */
@@ -19,6 +20,7 @@ export async function assertConfirmedUnspentFunding(
   if (await chain.network() !== "main") throw new Error("Withdrawal funding must be checked on mainnet.");
   const out = await chain.unspentOutput(toHex(txidInternal.slice().reverse()), vout);
   if (!out || !Number.isInteger(out.confirmations) || out.confirmations < 1 ||
+      typeof out.coinbase !== "boolean" || (out.coinbase && out.confirmations < 100) ||
       out.amount !== amount || !(out.script instanceof Uint8Array) || !equalBytes(out.script, script))
     throw new Error("The funding outpoint is not a confirmed, unspent output with the expected script and amount.");
 }
@@ -38,12 +40,14 @@ export function bitcoinCoreChain(call: (method: string, params: unknown[]) => Pr
       if (out === null) return null;
       const sats = typeof out?.value === "number" ? Math.round(out.value * 100_000_000) : NaN;
       if (!out || typeof out !== "object" || !Number.isInteger(out.confirmations) ||
+          typeof out.coinbase !== "boolean" ||
           !Number.isSafeInteger(sats) || sats < 0 || sats > 21_000_000 * 100_000_000 ||
           !out.scriptPubKey || typeof out.scriptPubKey !== "object" ||
           typeof (out.scriptPubKey as Record<string, unknown>).hex !== "string")
         throw new Error("Bitcoin Core returned an invalid funding output.");
       return {
         confirmations: out.confirmations as number,
+        coinbase: out.coinbase as boolean,
         amount: BigInt(sats),
         script: fromHex((out.scriptPubKey as { hex: string }).hex),
       };
