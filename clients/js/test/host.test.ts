@@ -25,6 +25,7 @@ import {
   verifyDisclosure,
   withdrawalTx,
   bitcoinCoreChain,
+  assertConfirmedUnspentFunding,
   type ChainReader,
   type ApduTransport,
   type DisclosureRequest,
@@ -297,6 +298,32 @@ test("withdraw requires exact confirmed unspent mainnet funding before any APDU"
     await assert.rejects(new PqbApp(d).withdraw(3, withdrawRequest(), CS, bad as ChainReader));
     assert.deepEqual(d.sent, []);
   }
+});
+
+test("exported chain helper copies caller Buffers before any await", async () => {
+  const txid = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => i));
+  const script = Buffer.from(unhex("5120" + "22".repeat(32)));
+  const originalTxid = Buffer.from(txid);
+  const originalScript = Buffer.from(script);
+  let release!: () => void;
+  let entered!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const lookup = new Promise<void>((resolve) => { entered = resolve; });
+  const reader: ChainReader = {
+    async network() { entered(); await pending; return "main"; },
+    async unspentOutput(displayTxid, vout) {
+      assert.equal(displayTxid, hex(Buffer.from(originalTxid).reverse()));
+      assert.equal(vout, 1);
+      return { confirmations: 1, coinbase: false, script: originalScript, amount: 10n };
+    },
+  };
+  const checked = assertConfirmedUnspentFunding(reader, txid, 1, script, 10n);
+  await lookup;
+  assert.equal(hex(txid), hex(originalTxid));
+  txid.fill(0);
+  script.fill(0);
+  release();
+  await checked;
 });
 
 test("Bitcoin Core adapter checks node sync and mempool-aware UTXO data", async () => {

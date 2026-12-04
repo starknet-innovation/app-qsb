@@ -3,7 +3,11 @@ import { equalBytes, fromHex, toHex } from "./tx.js";
 /** A trusted, current mainnet view of an outpoint. Transaction IDs use display order. */
 export interface ChainReader {
   network(): Promise<string>;
-  /** Coinbase outputs need at least 100 confirmations; this flag must be accurate. */
+  /**
+   * Return one current chain-and-mempool view. Return null if absent or spent,
+   * including a mempool spend; throw if status is unknown. Do not use a
+   * chainstate-only lookup or a cached UTXO result. Coinbase status must be accurate.
+   */
   unspentOutput(txid: string, vout: number): Promise<{ confirmations: number; coinbase: boolean; script: Uint8Array; amount: bigint } | null>;
 }
 
@@ -15,13 +19,17 @@ export async function assertConfirmedUnspentFunding(
   script: Uint8Array,
   amount: bigint,
 ): Promise<void> {
+  const txid = toHex(Uint8Array.from(txidInternal).reverse());
+  const expectedScript = Uint8Array.from(script);
+  const expectedVout = vout;
+  const expectedAmount = amount;
   if (!chain || typeof chain.network !== "function" || typeof chain.unspentOutput !== "function")
     throw new Error("A chain reader is required before withdrawal disclosure.");
   if (await chain.network() !== "main") throw new Error("Withdrawal funding must be checked on mainnet.");
-  const out = await chain.unspentOutput(toHex(txidInternal.slice().reverse()), vout);
+  const out = await chain.unspentOutput(txid, expectedVout);
   if (!out || !Number.isInteger(out.confirmations) || out.confirmations < 1 ||
       typeof out.coinbase !== "boolean" || (out.coinbase && out.confirmations < 100) ||
-      out.amount !== amount || !(out.script instanceof Uint8Array) || !equalBytes(out.script, script))
+      out.amount !== expectedAmount || !(out.script instanceof Uint8Array) || !equalBytes(out.script, expectedScript))
     throw new Error("The funding outpoint is not a confirmed, unspent output with the expected script and amount.");
 }
 

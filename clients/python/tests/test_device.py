@@ -54,15 +54,12 @@ class Chain:
     def network(self):
         return self._network
 
-    def utxos(self, script):
-        if self.missing or script != self.tx.vout[1].scriptPubKey:
-            return []
-        return [{'txid': self.tx.txid_hex, 'vout': 1, 'value': self.value,
-                 'height': self.height}]
-
-    def outspend(self, txid, vout):
+    def confirmed_unspent_output(self, txid, vout, script):
         assert (txid, vout) == (self.tx.txid_hex, 1)
-        return {'spent': self.spent}
+        if self.missing or self.spent or script != self.tx.vout[1].scriptPubKey:
+            return None
+        return {'txid': txid, 'vout': vout, 'value': self.value, 'script': script,
+                'confirmations': 1 if self.height > 0 else 0}
 
 
 class TestPinnedPqb(unittest.TestCase):
@@ -208,15 +205,12 @@ class TestDisclosure(unittest.TestCase):
                 self.calls.append((method, args))
                 if method == 'getblockchaininfo':
                     return {'chain': 'main'}
-                assert method == 'scantxoutset' and args[0] == 'start'
-                assert 'raw(' + ftx.vout[1].scriptPubKey.hex() + ')' in args[1]
-                return {'unspents': [{'txid': ftx.txid_hex, 'vout': 1,
-                                      'amount': 0.001, 'height': self.height}]}
-
-            def try_call(self, method, *args):
-                self.calls.append((method, args))
                 assert method == 'gettxout' and args == (ftx.txid_hex, 1, 'true')
-                return None if self.spent else {'value': 0.001}
+                if self.spent:
+                    return None
+                return {'confirmations': 1 if self.height > 0 else 0,
+                        'coinbase': False, 'value': 0.001,
+                        'scriptPubKey': {'hex': ftx.vout[1].scriptPubKey.hex()}}
 
         def esplora(height=100, spent=False):
             calls = []
@@ -225,10 +219,9 @@ class TestDisclosure(unittest.TestCase):
                 path = req.full_url
                 calls.append(path)
                 if path.endswith('/scripthash/' + script_hash + '/utxo'):
-                    result = [{'txid': ftx.txid_hex, 'vout': 1, 'value': 100_000,
-                               'status': {'block_height': height}}]
-                elif path.endswith('/tx/' + ftx.txid_hex + '/outspend/1'):
-                    result = {'spent': spent, 'txid': None}
+                    result = [] if spent else [{'txid': ftx.txid_hex, 'vout': 1,
+                                                'value': 100_000,
+                                                'status': {'block_height': height}}]
                 else:
                     raise AssertionError('unexpected Esplora request: ' + path)
                 return io.BytesIO(json.dumps(result).encode())
@@ -260,7 +253,29 @@ class TestDisclosure(unittest.TestCase):
                         with self.assertRaises(PqbError):
                             run()
                         self.assertNotIn((0x40, 0), dev.transport.log[before:])
-                    self.assertTrue(calls)
+                    if backend == 'node':
+                        self.assertEqual([method for method, _ in calls],
+                                         ['getblockchaininfo', 'gettxout'])
+                    else:
+                        self.assertEqual(len(calls), 1)
+                        self.assertIn('/scripthash/' + script_hash + '/utxo', calls[0])
+
+        for changed in ({'value': 0.00099999},
+                        {'scriptPubKey': {'hex': '51'}},
+                        {'confirmations': 0},
+                        {'coinbase': None}):
+            class BadNode(RpcNode):
+                def call(self, method, *args):
+                    result = super().call(method, *args)
+                    return dict(result, **changed) if method == 'gettxout' else result
+
+            dev = device()
+            lock = lock_from_device(dev, 7)
+            before = len(dev.transport.log)
+            with self.subTest(core_response=changed), self.assertRaises(PqbError):
+                assemble_spend(lock, funding, DEST, ftx.serialize(), chain=NodeChain(BadNode()),
+                               selection=self.SEL, menu_pick=self.PICK, pin_nonce=123456789)
+            self.assertNotIn((0x40, 0), dev.transport.log[before:])
 
     def test_same_scriptsig_as_the_seed_builds(self):
         local = Lock.build(get(), SEED)

@@ -21,7 +21,9 @@ import hashlib
 import json
 import struct
 import urllib.request
+from decimal import Decimal, InvalidOperation
 
+from pqb.chain import EsploraChain, NodeChain
 from pqb.errors import PqbError
 
 CLA = 0xE0
@@ -166,10 +168,49 @@ def sha256d(b):
     return hashlib.sha256(hashlib.sha256(b).digest()).digest()
 
 
+def _confirmed_unspent_output(chain, txid, vout, script):
+    """One current output query: Core includes mempool spends; Esplora lists live UTXOs."""
+    if isinstance(chain, NodeChain):
+        got = chain.node.call('gettxout', txid, vout, 'true')
+        if got is None:
+            return None
+        if not isinstance(got, dict) or type(got.get('coinbase')) is not bool or got['coinbase']:
+            raise PqbError('Bitcoin Core returned an invalid funding output')
+        spk = got.get('scriptPubKey')
+        if not isinstance(spk, dict) or not isinstance(spk.get('hex'), str):
+            raise PqbError('Bitcoin Core returned an invalid funding script')
+        try:
+            decoded = bytes.fromhex(spk['hex'])
+            value = got.get('value')
+            if type(value) not in (int, float):
+                raise ValueError('non-numeric amount')
+            sats = Decimal(str(value)) * 100_000_000
+            if not sats.is_finite() or sats != sats.to_integral_value():
+                raise ValueError('fractional satoshi amount')
+            sats = int(sats)
+        except (ValueError, InvalidOperation) as e:
+            raise PqbError('Bitcoin Core returned an invalid funding output') from e
+        return {'txid': txid, 'vout': vout, 'value': sats, 'script': decoded,
+                'confirmations': got.get('confirmations')}
+    if isinstance(chain, EsploraChain):
+        # /scripthash/.../utxo reports live chain+mempool UTXOs and funding status together.
+        rows = chain.utxos(script)
+        matches = [row for row in rows if isinstance(row, dict)
+                   and row.get('txid') == txid and row.get('vout') == vout]
+        if len(matches) != 1:
+            return None
+        row = matches[0]
+        return {'txid': txid, 'vout': vout, 'value': row.get('value'), 'script': script,
+                'confirmations': 1 if type(row.get('height')) is int and row['height'] > 0 else 0}
+    lookup = getattr(chain, 'confirmed_unspent_output', None)
+    if not callable(lookup):
+        raise PqbError('a chain reader with an atomic mempool-aware output lookup is required')
+    return lookup(txid, vout, script)
+
+
 def verify_funding_on_chain(chain, prev_tx, txid, vout, expected_script):
     """Require pqb's trusted mainnet chain backend to report this exact confirmed UTXO."""
-    methods = ('network', 'utxos', 'outspend')
-    if chain is None or any(not callable(getattr(chain, method, None)) for method in methods):
+    if chain is None or not callable(getattr(chain, 'network', None)):
         raise PqbError('a chain reader is required before withdrawal disclosure')
     raw = strip_witness(prev_tx)
     if sha256d(raw) != txid:
@@ -198,19 +239,17 @@ def verify_funding_on_chain(chain, prev_tx, txid, vout, expected_script):
     if chain.network() != 'main':
         raise PqbError('withdrawal funding must be checked on mainnet')
     txid_hex = txid[::-1].hex()
-    rows = chain.utxos(script)
-    if not isinstance(rows, (list, tuple)) or not any(
-        isinstance(row, dict) and row.get('txid') == txid_hex
-        and type(row.get('vout')) is int and row['vout'] == vout
-        and type(row.get('value')) is int and row['value'] == amount
-        and type(row.get('height')) is int
-        and row['height'] > 0 for row in rows
+    out = _confirmed_unspent_output(chain, txid_hex, vout, script)
+    if not (
+        isinstance(out, dict) and out.get('txid') == txid_hex
+        and type(out.get('vout')) is int and out['vout'] == vout
+        and type(out.get('value')) is int and out['value'] == amount
+        and isinstance(out.get('script'), (bytes, bytearray, memoryview))
+        and bytes(out['script']) == script
+        and type(out.get('confirmations')) is int and out['confirmations'] >= 1
     ):
         raise PqbError('the funding outpoint is not a confirmed, unspent output '
                        'with the expected script and amount')
-    state = chain.outspend(txid_hex, vout)
-    if not isinstance(state, dict) or state.get('spent') is not False:
-        raise PqbError('the funding outpoint is spent or its status is unknown')
 
 
 class Disclosure:

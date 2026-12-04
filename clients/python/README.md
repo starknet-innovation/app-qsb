@@ -33,6 +33,15 @@ output is confirmed and unspent on mainnet, including its amount and script,
 before sending `WITHDRAW START`. A missing reader, reader error, spent output,
 or disagreement fails closed. The caller must trust the backend's network
 identity and current chain view; the device itself has no chain view.
+`NodeChain` uses one mempool-aware Bitcoin Core `gettxout` lookup for the known
+outpoint. `EsploraChain` uses one `/scripthash/.../utxo` response, whose UTXO
+list must exclude outputs spent in the mempool. A custom
+reader must expose `network()` and `confirmed_unspent_output(txid, vout, script)`:
+the latter must return one current chain-and-mempool snapshot, or `None` when
+the output is absent or spent, and must fail if status is unknown. Its result
+includes `txid`, `vout`, `value` (satoshis), `script` (bytes), and a positive
+integer `confirmations`.
+
 Direct coinbase funding is rejected, including mature outputs: these pqb
 backends expose the funding height but no common trusted tip height for a
 maturity check.
