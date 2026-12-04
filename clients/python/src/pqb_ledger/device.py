@@ -20,6 +20,7 @@ a real device over USB, through the optional `ledgercomm` package.
 import hashlib
 import json
 import struct
+import time
 import urllib.request
 
 from pqb.errors import PqbError
@@ -199,13 +200,20 @@ class PqbDevice:
     def _send(self, ins, p1=0, data=b'', what=''):
         if len(data) > 255:
             raise PqbError('APDU payload over 255 bytes')
-        resp = self.transport.exchange(bytes([CLA, ins, p1, 0, len(data)]) + bytes(data))
-        if len(resp) < 2:
-            raise PqbError('short response from the device')
-        sw = int.from_bytes(resp[-2:], 'big')
-        if sw != 0x9000:
-            raise DeviceError(sw, what)
-        return resp[:-2]
+        apdu = bytes([CLA, ins, p1, 0, len(data)]) + bytes(data)
+        for attempt in range(21):
+            resp = self.transport.exchange(apdu)
+            if len(resp) < 2:
+                raise PqbError('short response from the device')
+            sw = int.from_bytes(resp[-2:], 'big')
+            # 0x6901 means the status screen did not process this APDU; resend
+            # the identical bytes after it has had a chance to close.
+            if sw == 0x6901 and attempt < 20:
+                time.sleep(0.25)
+                continue
+            if sw != 0x9000:
+                raise DeviceError(sw, what)
+            return resp[:-2]
 
     def _stream(self, ins, p1, data, what):
         for i in range(0, len(data), CHUNK):

@@ -37,11 +37,13 @@ def lift_x(x, odd):
 class FakeDevice:
     """`exchange(apdu) -> data || sw` for vault seeds {v: seed}."""
 
-    def __init__(self, seeds, approve=True):
+    def __init__(self, seeds, approve=True, status_refusals_after_export=0):
         self.locks = {v: Lock.build(get(), s) for v, s in seeds.items()}
         self.approve = approve
         self.authorized = None
         self.public_export_approved = False
+        self.status_refusals_after_export = status_refusals_after_export
+        self.status_refusals_left = 0
         self.records = {}         # v -> digest of the recorded disclosure
         self.session = None
         self.chunks = None
@@ -51,6 +53,9 @@ class FakeDevice:
         cla, ins, p1, p2, n = apdu[:5]
         data = apdu[5:5 + n]
         self.log.append((ins, p1))
+        if self.status_refusals_left:
+            self.status_refusals_left -= 1
+            return struct.pack('>H', 0x6901)
         try:
             return self._handle(ins, p1, data) + b'\x90\x00'
         except _Sw as e:
@@ -69,6 +74,8 @@ class FakeDevice:
             if p1 == 0 and not self.approve:
                 raise _Sw(0x6985)
             self.public_export_approved = p1 == 0
+            if p1 == 0:
+                self.status_refusals_left = self.status_refusals_after_export
             return b''
         if ins == 0x03:
             return bytes([0, 2, 0]) + b'PQB-v1'

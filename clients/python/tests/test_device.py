@@ -8,6 +8,7 @@ with $PQB_SPECULOS set to a Speculos API URL running the app, against the real a
 import hashlib
 import os
 import unittest
+from unittest.mock import patch
 
 from pqb import _research  # noqa: F401
 from pqb import bip85, grind
@@ -207,6 +208,30 @@ class TestRealApp(unittest.TestCase):
 
 
 class TestPublicExport(unittest.TestCase):
+    def test_follow_up_read_retries_status_screen_refusals_with_a_bound(self):
+        dev = device(status_refusals_after_export=2)
+        with patch('pqb_ledger.device.time.sleep') as sleep:
+            self.assertEqual(dev.vault(7)['status'], 'allocated')
+        self.assertEqual(dev.transport.log[-4:], [(0x15, 0), (0x11, 0),
+                                                  (0x11, 0), (0x11, 0)])
+        self.assertEqual(sleep.call_count, 2)
+
+        # A renewal after device expiry encounters the same status screen.
+        dev.transport.public_export_approved = False
+        with patch('pqb_ledger.device.time.sleep') as sleep:
+            self.assertEqual(dev.vault(7)['status'], 'allocated')
+        self.assertEqual(dev.transport.log[-5:], [(0x11, 0), (0x15, 0), (0x11, 0),
+                                                  (0x11, 0), (0x11, 0)])
+        self.assertEqual(sleep.call_count, 2)
+
+        stuck = device(status_refusals_after_export=21)
+        with patch('pqb_ledger.device.time.sleep') as sleep:
+            with self.assertRaises(DeviceError) as e:
+                stuck.state()
+        self.assertEqual(e.exception.sw, 0x6901)
+        self.assertEqual(stuck.transport.log, [(0x15, 0)] + [(0x14, 0)] * 21)
+        self.assertEqual(sleep.call_count, 20)
+
     def test_reads_require_approval_and_client_renews_after_expiry(self):
         dev = device()
         with self.assertRaises(DeviceError) as e:
