@@ -16,6 +16,7 @@ import {
 } from "./pqb.js";
 import { concat, equalBytes, parseTx, serializeOutputs, stripWitness, txidInternal, u32be, u32le, type TxOutput } from "./tx.js";
 import { sha256 } from "@noble/hashes/sha2.js";
+import { assertConfirmedUnspentFunding, type ChainReader } from "./chain.js";
 
 /** APDU class and instructions; see docs/apdu.md. */
 export const CLA = 0xe0;
@@ -324,12 +325,14 @@ export class PqbApp {
    * Disclose vault `v`'s secrets for one withdrawal (the user approves on the
    * device), read them back, and verify every item against `commitments` (the
    * vault's 154, root order, as the host funded it) before returning.
+   * Requires a trusted, current mainnet `chain` reader to verify the exact
+   * confirmed and unspent funding output before sending WITHDRAW START.
    * Throws DisclosureError if the device's response doesn't verify.
    *
    * The device records the disclosure before releasing anything: keep the
    * returned `transaction` (T): a retry must request these exact bytes again.
    */
-  async withdraw(v: number, request: WithdrawRequest, commitments: Uint8Array[]): Promise<WithdrawResult> {
+  async withdraw(v: number, request: WithdrawRequest, commitments: Uint8Array[], chain: ChainReader): Promise<WithdrawResult> {
     checkVault(v);
     checkRequest(request);
     if (request.outputs.length < 1 || request.outputs.length > 4) throw new Error("A withdrawal has 1 to 4 outputs.");
@@ -338,6 +341,7 @@ export class PqbApp {
     if (!prevOut || !equalBytes(prevOut.script, vaultScript(commitments)))
       throw new Error("The previous transaction's output is not this vault's script.");
     const prevTxid = txidInternal(prev);
+    await assertConfirmedUnspentFunding(chain, prevTxid, request.vout, prevOut.script, prevOut.amount);
     const transaction = withdrawalTx({ ...request, prevTxid });
     const binding = sha256(transaction);
     const digest = disclosureDigest(request, binding);

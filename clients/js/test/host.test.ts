@@ -23,6 +23,8 @@ import {
   vaultScript,
   verifyDisclosure,
   withdrawalTx,
+  bitcoinCoreChain,
+  type ChainReader,
   type ApduTransport,
   type DisclosureRequest,
   type DisclosureResponse,
@@ -272,9 +274,49 @@ const withdrawRequest = () => ({
   ],
 });
 
+const chain = (changes: Partial<{ network: string; confirmations: number; script: Uint8Array; amount: bigint; missing: boolean }> = {}): ChainReader => ({
+  async network() { return changes.network ?? "main"; },
+  async unspentOutput(txid, vout) {
+    assert.equal(txid, txidOf(withdrawRequest().prevTx));
+    assert.equal(vout, 0);
+    return changes.missing ? null : {
+      confirmations: changes.confirmations ?? 1,
+      script: changes.script ?? vaultScript(CS),
+      amount: changes.amount ?? 100_000n,
+    };
+  },
+});
+
+test("withdraw requires exact confirmed unspent mainnet funding before any APDU", async () => {
+  for (const bad of [undefined, chain({ network: "regtest" }), chain({ confirmations: 0 }),
+    chain({ missing: true }), chain({ script: unhex("51") }), chain({ amount: 99_999n })]) {
+    const d = device();
+    await assert.rejects(new PqbApp(d).withdraw(3, withdrawRequest(), CS, bad as ChainReader));
+    assert.deepEqual(d.sent, []);
+  }
+});
+
+test("Bitcoin Core adapter checks node sync and mempool-aware UTXO data", async () => {
+  const calls: [string, unknown[]][] = [];
+  const reader = bitcoinCoreChain(async (method, params) => {
+    calls.push([method, params]);
+    return method === "getblockchaininfo"
+      ? { chain: "main", initialblockdownload: false, blocks: 100, headers: 100 }
+      : { confirmations: 2, value: 0.001, scriptPubKey: { hex: hex(vaultScript(CS)) } };
+  });
+  const d = device();
+  await new PqbApp(d).withdraw(3, withdrawRequest(), CS, reader);
+  assert.deepEqual(calls.map(([method]) => method), ["getblockchaininfo", "gettxout"]);
+  assert.deepEqual(calls[1][1], [txidOf(withdrawRequest().prevTx), 0, true]);
+  const unsynced = bitcoinCoreChain(async () => ({ chain: "main", initialblockdownload: true, blocks: 100, headers: 100 }));
+  const stopped = device();
+  await assert.rejects(new PqbApp(stopped).withdraw(3, withdrawRequest(), CS, unsynced), /not synchronized/);
+  assert.deepEqual(stopped.sent, []);
+});
+
 test("withdraw streams the request, reads chunks 0..4 and verifies them", async () => {
   const d = device();
-  const r = await new PqbApp(d).withdraw(3, withdrawRequest(), CS);
+  const r = await new PqbApp(d).withdraw(3, withdrawRequest(), CS, chain());
   const steps = d.sent.map(([ins, p1]) => `${ins.toString(16)}/${p1}`);
   // The previous transaction carries the 4,696-byte script: one PREVTX per 255 bytes.
   assert.equal(steps.filter((x) => x === "40/1").length, Math.ceil(stripWitness(withdrawRequest().prevTx).length / 255));
@@ -307,11 +349,11 @@ test("withdraw refuses a lying device", async () => {
     ["co-signature", (r) => flip(r.cosignature)],
   ];
   for (const [what, tamper] of tampers)
-    await assert.rejects(new PqbApp(device(tamper)).withdraw(0, withdrawRequest(), CS), DisclosureError, what);
+    await assert.rejects(new PqbApp(device(tamper)).withdraw(0, withdrawRequest(), CS, chain()), DisclosureError, what);
   // A previous transaction that doesn't pay this vault never reaches the device.
   const d = device();
-  await assert.rejects(new PqbApp(d).withdraw(0, { ...withdrawRequest(), prevTx: fundingTx(unhex("51"), 1n) }, CS), /vault's script/);
-  await assert.rejects(new PqbApp(d).withdraw(0, { ...withdrawRequest(), round0: [0, 0, 1, 2, 3, 4, 5, 6] }, CS));
+  await assert.rejects(new PqbApp(d).withdraw(0, { ...withdrawRequest(), prevTx: fundingTx(unhex("51"), 1n) }, CS, chain()), /vault's script/);
+  await assert.rejects(new PqbApp(d).withdraw(0, { ...withdrawRequest(), round0: [0, 0, 1, 2, 3, 4, 5, 6] }, CS, chain()));
   assert.equal(d.sent.length, 0);
 });
 

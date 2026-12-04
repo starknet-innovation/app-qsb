@@ -95,12 +95,15 @@ need a host that keeps the vault directory and can reach the chain:
 | --- | --- | --- |
 | Record before release; no second witness | Disclosure recorded in NVM before anything leaves; exact retries only; no second-witness exception | Keep `T` and resend identical bytes |
 | Chain check before creating a vault | None: it cannot see the chain | Check that the vault script was never paid, for every allocated index |
-| Funding output confirmed and unspent before arming | Checks that the previous transaction hashes to the outpoint and pays this vault, and that the outpoint matches any recorded funding; not that it is confirmed | Check on chain before WITHDRAW |
+| Funding output confirmed and unspent before arming | Checks that the previous transaction hashes to the outpoint and pays this vault, and that the outpoint matches any recorded funding; not that it is confirmed | Both clients now require a mainnet chain lookup before WITHDRAW, checking a confirmed, unspent output with the same script and amount |
 | Vault directory: `origin.json`, `journal.jsonl`, `SPENT-DO-NOT-REUSE` | Its own NVM records instead | Keep them, written before broadcast |
 | Restoration: `RESTORED-SPEND-STATE-UNKNOWN`, chain check, typed attestation, `restore-unlocked` | A seed without history gets no allocation; one withdrawal per vault on the emergency path | Run the BIP's restore flow before using the emergency path |
 
-Neither client in this repository implements the host side yet, so a wallet
-built on them is derivation-compatible only. Within one install's history the
+The clients implement the funding-output check before disclosure, but not the
+other host custody rules in this table. A wallet built on them cannot claim
+custody conformance until it implements those rules too. The chain reader must
+be trusted and synchronized; the device cannot verify the chain or the reader.
+Within one install's history the
 device fails closed on its own side: it never releases a second, different
 disclosure for a vault. That guarantee ends with an app update or reinstall
 (Ledger erases the app's NVM), a device reset, or the same seed on another
@@ -121,19 +124,30 @@ secrets. [`pqb_ledger`](clients/python/) bridges the two without changing pqb:
 
 ```python
 from pqb_ledger import PqbDevice, LedgercommTransport, lock_from_device, solver_stages, assemble_spend
+from pqb.chain import NodeChain
+from pqb.node import Node
 
 dev = PqbDevice(LedgercommTransport())        # or SpeculosTransport(url)
 lock = lock_from_device(dev, v)               # pqb's Lock, checked against the device's root
 dev.authorize_menu_points(v)                  # approved on the device
 stages = solver_stages(lock)                  # pqb's solver stages, menu points from the device
+chain = NodeChain(Node('http://user:pass@127.0.0.1:8332', network='main'))
 # ... grind with pqb, then with the plan's selection, menu picks and pin nonce:
-spend = assemble_spend(lock, funding, outputs, funding_tx, selection=..., menu_pick=..., pin_nonce=...)
+spend = assemble_spend(lock, funding, outputs, funding_tx, chain=chain,
+                       selection=..., menu_pick=..., pin_nonce=...)
 ```
 
 For the same grind result it builds the same spending transaction, byte for
 byte, as pqb does from the seed. It checks every disclosed item against the
 script's commitments, and refuses a pqb that builds construction `v1`
 differently from the pinned commit.
+
+The TypeScript client likewise requires a `ChainReader` as the fourth argument
+to `PqbApp.withdraw`. `bitcoinCoreChain(rpc)` adapts an authenticated Bitcoin
+Core RPC caller: it checks mainnet, initial sync status and header lag with `getblockchaininfo`,
+then calls `gettxout(txid, vout, true)` so an output spent in the mempool is
+rejected. The caller supplies and protects its own RPC credentials, and must
+ensure the node's chain view is current.
 
 ## Layout
 

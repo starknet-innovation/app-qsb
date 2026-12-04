@@ -7,7 +7,7 @@ Ledger app holds, without changing pqb.
 | --- | --- |
 | `lock_from_device(dev, v)` | A `pqb.lock.Lock` (a `DeviceLock`) for vault `v`: pqb v1's shared structure with the device's 154 commitments, checked byte for byte against the script, script hash and root the device reports. It holds no secret. |
 | `solver_stages(lock)` | `pqb.grind.stages_from_lock`'s stages, with each menu stage's `r` and points from the device (after `dev.authorize_menu_points(v)`, approved on the device). |
-| `assemble_spend(lock, funding, outputs, funding_tx, ...)` | `pqb.spend.Spend.assemble`, with the secrets of the device's one disclosure (approved on the device), each checked against the script's commitments; the co-signature is verified over pqb's own sighash. |
+| `assemble_spend(lock, funding, outputs, funding_tx, chain=chain, ...)` | `pqb.spend.Spend.assemble`, with the secrets of the device's one disclosure (approved on the device), each checked against the script's commitments; the co-signature is verified over pqb's own sighash. |
 
 `PqbDevice` speaks the app's protocol ([`docs/apdu.md`](../../docs/apdu.md))
 over `SpeculosTransport(url)` or `LedgercommTransport()` (`pip install
@@ -26,6 +26,15 @@ differs from that commit's.
 **Mainnet only.** The app binds every vault seed to mainnet; a `DeviceLock`
 refuses to be funded anywhere else, since a disclosure on a test network would
 use up that mainnet vault's one disclosure.
+
+**Chain check before disclosure.** Pass a trusted, synchronized `pqb.chain.NodeChain`
+or `EsploraChain` as `chain`. The client checks that the transaction's exact
+output is confirmed and unspent on mainnet, including its amount and script,
+before sending `WITHDRAW START`. A missing reader, reader error, spent output,
+or disagreement fails closed. The caller must trust the backend's network
+identity and current chain view; the device itself has no chain view.
+This check does not replace the BIP's vault directory, allocation check,
+or restoration procedure described in the top-level README.
 
 ## Test
 

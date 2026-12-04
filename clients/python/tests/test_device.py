@@ -38,6 +38,30 @@ def device(**kw):
     return PqbDevice(FakeDevice({7: SEED}, **kw))
 
 
+class Chain:
+    def __init__(self, tx, network='main', height=100, value=100_000, spent=False,
+                 missing=False):
+        self.tx = tx
+        self._network = network
+        self.height = height
+        self.value = value
+        self.spent = spent
+        self.missing = missing
+
+    def network(self):
+        return self._network
+
+    def utxos(self, script):
+        if self.missing or script != self.tx.vout[1].scriptPubKey:
+            return []
+        return [{'txid': self.tx.txid_hex, 'vout': 1, 'value': self.value,
+                 'height': self.height}]
+
+    def outspend(self, txid, vout):
+        assert (txid, vout) == (self.tx.txid_hex, 1)
+        return {'spent': self.spent}
+
+
 class TestPinnedPqb(unittest.TestCase):
     def test_the_installed_pqb_is_the_checked_one(self):
         check_pqb()
@@ -126,8 +150,33 @@ class TestDisclosure(unittest.TestCase):
         if funding_tx is None:
             return Spend.assemble(lock, funding, DEST, selection=self.SEL, menu_pick=self.PICK,
                                   pin_nonce=123456789)
-        return assemble_spend(lock, funding, DEST, funding_tx, selection=self.SEL,
+        return assemble_spend(lock, funding, DEST, funding_tx, chain=Chain(ftx),
+                              selection=self.SEL,
                               menu_pick=self.PICK, pin_nonce=123456789)
+
+    def test_chain_gate_refuses_missing_wrong_or_spent_funding_before_withdraw_start(self):
+        ftx = funding_tx(Lock.build(get(), SEED).script)
+        funding = {'txid': ftx.txid_hex, 'vout': 1, 'amount': 100_000}
+        for chain in (None, Chain(ftx, network='regtest'), Chain(ftx, height=0),
+                      Chain(ftx, value=99_999), Chain(ftx, spent=True),
+                      Chain(ftx, missing=True)):
+            with self.subTest(chain=vars(chain) if chain is not None else None):
+                dev = device()
+                lock = lock_from_device(dev, 7)
+                before = len(dev.transport.log)
+                with self.assertRaises(PqbError):
+                    assemble_spend(lock, funding, DEST, ftx.serialize(), chain=chain,
+                                   selection=self.SEL, menu_pick=self.PICK, pin_nonce=123456789)
+                self.assertEqual(dev.transport.log[before:], [])
+        wrong = funding_tx(b'\x51')
+        dev = device()
+        lock = lock_from_device(dev, 7)
+        before = len(dev.transport.log)
+        with self.assertRaisesRegex(PqbError, 'vault script'):
+            assemble_spend(lock, {'txid': wrong.txid_hex, 'vout': 1, 'amount': 100_000},
+                           DEST, wrong.serialize(), chain=Chain(wrong), selection=self.SEL,
+                           menu_pick=self.PICK, pin_nonce=123456789)
+        self.assertEqual(dev.transport.log[before:], [])
 
     def test_same_scriptsig_as_the_seed_builds(self):
         local = Lock.build(get(), SEED)
@@ -143,6 +192,7 @@ class TestDisclosure(unittest.TestCase):
         funding = {'txid': ftx.txid_hex, 'vout': 1, 'amount': 100_000}
         with self.assertRaises(DeviceError) as e:
             assemble_spend(lock_from_device(dev, 7), funding, DEST, ftx.serialize(),
+                           chain=Chain(ftx),
                            selection=self.SEL, menu_pick=dict(self.PICK, pin=10),
                            pin_nonce=123456789)
         self.assertEqual(e.exception.sw, 0x6A90)
