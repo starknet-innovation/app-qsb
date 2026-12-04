@@ -394,6 +394,18 @@ pub fn standing<S: Store>(store: &S, wallet: &[u8; 16], v: u32) -> Result<Standi
     })
 }
 
+/// Refuse a recorded vault whose stored allocation identity no longer matches
+/// the values derived from the seed. A structurally valid record can still
+/// contain different hashes, which would make a funded vault undisclosable.
+pub fn verify_derived(standing: &Standing, root: &[u8; 32], script_hash: &[u8; 32]) -> Result<()> {
+    if let Standing::Recorded(r) = standing {
+        if r.root != *root || r.script_hash != *script_hash {
+            return Err(Error::StoreCorrupt);
+        }
+    }
+    Ok(())
+}
+
 /// The status byte GET_VAULT reports.
 pub fn status_byte(s: &Standing) -> u8 {
     match s {

@@ -84,6 +84,8 @@ Response: `R (32) || script hash (32) || status (1) || funded (1)`.
 | `6` | no history: this seed has no trustworthy record on this device |
 
 `funded` is `1` when a funding output is recorded.
+If a stored record's root or script hash differs from the values derived from
+the seed, the command returns `0x6A93` before showing or returning the vault.
 
 With `P1 = 0x01` the device shows the vault number, the root's fingerprint
 (first 8 bytes in four groups, e.g. `6c37 5dd4 d49e 27a6`) and its status, with

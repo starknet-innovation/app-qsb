@@ -134,6 +134,35 @@ fn allocation_high_water_mark() {
 }
 
 #[test]
+fn corrupted_allocation_identity_is_rejected_before_funding() {
+    let mut store = MemStore::new();
+    let recorded = rec(7, State::Allocated);
+    record::put(&mut store, &recorded).unwrap();
+    let standing = record::standing(&store, &W, 7).unwrap();
+    assert_eq!(
+        record::verify_derived(&standing, &recorded.root, &recorded.script_hash),
+        Ok(())
+    );
+
+    // Both changes remain structurally valid records, but neither may be
+    // represented as a fundable vault derived from this seed.
+    for field in 0..2 {
+        let mut bad = recorded;
+        if field == 0 {
+            bad.root[0] ^= 1;
+        } else {
+            bad.script_hash[0] ^= 1;
+        }
+        record::put(&mut store, &bad).unwrap();
+        let standing = record::standing(&store, &W, 7).unwrap();
+        assert_eq!(
+            record::verify_derived(&standing, &recorded.root, &recorded.script_hash),
+            Err(Error::StoreCorrupt)
+        );
+    }
+}
+
+#[test]
 fn storage_exhaustion_refuses() {
     let mut s = MemStore::new();
     for v in 0..record::CAPACITY as u32 {
