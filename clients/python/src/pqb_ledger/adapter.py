@@ -19,6 +19,7 @@ written for and refuses any other, and the tests compare every result with pqb's
 """
 import copy
 import hashlib
+import threading
 
 import coincurve
 from pqb import _research  # noqa: F401  (puts pqb's vendored modules on sys.path)
@@ -44,6 +45,7 @@ STRUCTURE_SHA256 = '0c2a575aed25088d452d88483de9e06e410ac79a73cd48c0a4f2b5d5c677
 HALF_N = 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0
 
 _checked = {}
+_assemble_lock = threading.RLock()
 
 
 def _shell(config):
@@ -302,13 +304,16 @@ def assemble_spend(lock, funding, outputs, funding_tx, selection=None, menu_pick
     res, cosign = _filled(lock, selection, picks, disclosure)
     filled = DeviceLock(lock.config, res, lock.device, lock.device_index)
 
-    prev = l1run.cosig_sign
-    l1run.cosig_sign = cosign
-    try:
-        sp = Spend.assemble(filled, funding, outputs, selection=selection, menu_pick=menu_pick,
-                            **kw)
-    finally:
-        l1run.cosig_sign = prev
+    # pqb's assembler reads this process-wide callback (and mutates its runner's AMT).
+    # Keep one device-backed assembly in that critical section at a time.
+    with _assemble_lock:
+        prev = l1run.cosig_sign
+        l1run.cosig_sign = cosign
+        try:
+            sp = Spend.assemble(filled, funding, outputs, selection=selection, menu_pick=menu_pick,
+                                **kw)
+        finally:
+            l1run.cosig_sign = prev
     # The transaction pqb built must be the one the device approved.
     signed = copy.deepcopy(sp.tx)
     signed.vin[0].scriptSig = b''
