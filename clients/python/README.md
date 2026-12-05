@@ -31,12 +31,12 @@ vendored assembler's `cosig_sign`). `pyproject.toml` installs pqb at commit
 differs from that commit's.
 
 **Firmware migration.** QSB 0.4.0 changes SIGN_IN response framing and adds
-PUBLIC_EXPORT consent. Before upgrading a funded 0.3.0 device, use
-`lock_from_device(dev, v)` to rebuild each needed vault and save its recovery
-manifest: installing new firmware erases the app's local records. The adapter
-recognizes QSB/PQB-v1 0.3.0 in `check_app()` and uses its legacy public reads for
-that rebuild; QSB 0.4.0 requests device approval. There is no PUBLIC_EXPORT
-command to call on 0.3.0.
+PUBLIC_EXPORT consent. Withdraw every funded vault before a firmware update
+that erases the app's local records. As emergency preparation, use
+`lock_from_device(dev, v)` on 0.3.0 to rebuild needed recovery manifests; they
+do not replace withdrawal. The adapter recognizes QSB/PQB-v1 0.3.0 in
+`check_app()` and uses its legacy public reads for that rebuild; QSB 0.4.0
+requests device approval. There is no PUBLIC_EXPORT command to call on 0.3.0.
 
 **Mainnet only.** The app binds every vault seed to mainnet; a `DeviceLock`
 refuses to be funded anywhere else, since a disclosure on a test network would

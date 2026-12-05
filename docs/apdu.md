@@ -53,8 +53,9 @@ Response: `major (1) || minor (1) || patch (1) || "PQB-v1"`.
 
 Version 0.4.0 adds PUBLIC_EXPORT, `0x6A98`, and a changed SIGN_IN response.
 Clients must check this version before decoding SIGN_IN. Version 0.3.0 has no
-PUBLIC_EXPORT command; its public reads can be used to rebuild a funded vault's
-recovery manifest before upgrading firmware, which erases local app records.
+PUBLIC_EXPORT command; its public reads can rebuild recovery manifests before
+upgrading. Withdraw every funded vault before an update that erases local app
+records: a manifest is emergency preparation, not a substitute for withdrawal.
 
 ## GET_APP_NAME
 
