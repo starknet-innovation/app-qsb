@@ -1067,7 +1067,7 @@ test("signSweep streams START, INPUT + PREVTX per input, OUTPUTS, REVIEW and one
       { txid: sha256(sha256(other)), vout: 1, scriptSig: new Uint8Array(), sequence: 0xfffffffd },
       { txid: sha256(sha256(legacy)), vout: 0, scriptSig: new Uint8Array(), sequence: 0xfffffffd },
     ],
-    outputs: [{ amount: 109_000n, script: vaultScript(CS) }],
+    outputs: [{ amount: 109_000n, script: unhex("0020" + SCRIPT_HASH) }],
     lockTime: 0,
   });
   const sig = ref.cosign(SEED, new Uint8Array(32).fill(1));
@@ -1075,12 +1075,15 @@ test("signSweep streams START, INPUT + PREVTX per input, OUTPUTS, REVIEW and one
   const app = new PqbApp({
     async send(_c, ins, p1, _p2, data = Buffer.alloc(0)) {
       sent.push([ins, p1, data.toString("hex")]);
-      return ok(p1 === 5 ? sig : new Uint8Array());
+      if (ins === INS.GET_CAPABILITIES) return ok(Uint8Array.of(0x01));
+      if (ins === INS.GET_VAULT) return ok(Buffer.concat([Buffer.from(ROOT, "hex"), Buffer.from(SCRIPT_HASH, "hex"), Buffer.from([1, 0])]));
+      return ok(ins === INS.SIGN_DEPOSIT && p1 === 5 ? sig : new Uint8Array());
     },
   });
   const sigs = await app.signSweep(9, sweep, [segwit, other]);
   assert.deepEqual(sigs, [sig, sig]);
-  assert.deepEqual(sent[0].slice(0, 2), [0x15, 0]);
+  assert.deepEqual(sent.slice(0, 3).map(([ins, p1]) => [ins, p1]),
+    [[INS.GET_CAPABILITIES, 0], [INS.GET_VAULT, 1], [INS.PUBLIC_EXPORT, 0]]);
   const depositCalls = sent.filter(([ins]) => ins === 0x30);
   assert.equal(depositCalls[0][2], "01" + "00000009" + "02000000" + "00000000" + "0201");
   const steps = depositCalls.map(([, p1]) => p1).filter((p, i, a) => p !== a[i - 1]);
@@ -1093,6 +1096,50 @@ test("signSweep streams START, INPUT + PREVTX per input, OUTPUTS, REVIEW and one
   assert.equal(sent.length, 0);
   await assert.rejects(app.signSweep(9, serializeTx({ ...parseTxOf(sweep), outputs: [{ amount: 1n, script: unhex("51") }, { amount: 1n, script: unhex("51") }] }), [other, legacy]), /outputs/);
   assert.equal(sent.length, 0);
+});
+
+test("signSweep refuses firmware without stored vault identity checks", async () => {
+  const previous = fundingTx(unhex("0014" + "11".repeat(20)), 100_000n);
+  const sweep = serializeTx({
+    version: 2,
+    inputs: [{ txid: sha256(sha256(previous)), vout: 0, scriptSig: new Uint8Array(), sequence: 0xfffffffd }],
+    outputs: [{ amount: 99_000n, script: unhex("0020" + SCRIPT_HASH) }],
+    lockTime: 0,
+  });
+  for (const capabilityResponse of [sw(0x6d00), ok(Uint8Array.of(0)), ok(new Uint8Array())]) {
+    const sent: number[] = [];
+    const app = new PqbApp({ async send(_c, ins) { sent.push(ins); return capabilityResponse; } });
+    await assert.rejects(app.signSweep(9, sweep, [previous]),
+      capabilityResponse.length === 2 && capabilityResponse[0] === 0x90 ? /GET_CAPABILITIES/ : /stored vault identity/);
+    assert.deepEqual(sent, [INS.GET_CAPABILITIES]);
+  }
+});
+
+test("signSweep requires the displayed vault to match its sole P2WSH output", async () => {
+  const previous = fundingTx(unhex("0014" + "11".repeat(20)), 100_000n);
+  const input = { txid: sha256(sha256(previous)), vout: 0, scriptSig: new Uint8Array(), sequence: 0xfffffffd };
+  const sweep = (script: Uint8Array) => serializeTx({
+    version: 2, inputs: [input], outputs: [{ amount: 99_000n, script }], lockTime: 0,
+  });
+  const vault = (status: number, funded: number) =>
+    Buffer.concat([Buffer.from(ROOT, "hex"), Buffer.from(SCRIPT_HASH, "hex"), Buffer.from([status, funded])]);
+  for (const [label, script, response] of [
+    ["not allocated", unhex("0020" + SCRIPT_HASH), vault(0, 0)],
+    ["already funded", unhex("0020" + SCRIPT_HASH), vault(1, 1)],
+    ["different script hash", unhex("0020" + "00".repeat(32)), vault(1, 0)],
+    ["non-P2WSH script", unhex("0014" + "11".repeat(20)), vault(1, 0)],
+    ["malformed funded flag", unhex("0020" + SCRIPT_HASH), vault(1, 2)],
+  ] as const) {
+    const sent: [number, number][] = [];
+    const app = new PqbApp({
+      async send(_c, ins, p1) {
+        sent.push([ins, p1]);
+        return ok(ins === INS.GET_CAPABILITIES ? Uint8Array.of(0x01) : response);
+      },
+    });
+    await assert.rejects(app.signSweep(9, sweep(script), [previous]), undefined, label);
+    assert.deepEqual(sent, [[INS.GET_CAPABILITIES, 0], [INS.GET_VAULT, 1]], label);
+  }
 });
 
 test("signRefund pins caller buffers before export approval", async () => {

@@ -23,6 +23,7 @@ export const CLA = 0xe0;
 export const INS = {
   GET_VERSION: 0x03,
   GET_APP_NAME: 0x04,
+  GET_CAPABILITIES: 0x05,
   GET_COMMITMENTS: 0x10,
   GET_VAULT: 0x11,
   GET_SCRIPT: 0x12,
@@ -263,6 +264,13 @@ export class PqbApp {
     return new TextDecoder().decode(await this.exchange(INS.GET_APP_NAME, 0));
   }
 
+  /** Firmware feature bits; bit 0 means stored vault identities are verified. */
+  async getCapabilities(): Promise<number> {
+    const r = await this.exchange(INS.GET_CAPABILITIES, 0);
+    if (r.length !== 1) throw new Error("Unexpected GET_CAPABILITIES response.");
+    return r[0];
+  }
+
   /** The 154 commitments of vault `v`, in root order. Read-only: not proof the vault is safe to fund. */
   async getCommitments(v: number): Promise<Uint8Array[]> {
     checkVault(v);
@@ -280,7 +288,7 @@ export class PqbApp {
   async getVault(v: number, display = false): Promise<VaultInfo> {
     checkVault(v);
     const r = display ? await this.exchange(INS.GET_VAULT, 1, u32be(v)) : await this.publicRead(INS.GET_VAULT, 0, u32be(v));
-    if (r.length !== 66 || r[64] >= VAULT_STATUS.length) throw new Error("Unexpected GET_VAULT response.");
+    if (r.length !== 66 || r[64] >= VAULT_STATUS.length || r[65] > 1) throw new Error("Unexpected GET_VAULT response.");
     return { root: r.slice(0, 32), scriptHash: r.slice(32, 64), status: VAULT_STATUS[r[64]], funded: r[65] === 1 };
   }
 
@@ -398,6 +406,24 @@ export class PqbApp {
       if (!prev) throw new Error("Missing the previous transaction of an input.");
       return prev.stripped;
     });
+    if (kind === "sweep") {
+      let capabilities: number;
+      try {
+        capabilities = await this.getCapabilities();
+      } catch (error) {
+        if (!(error instanceof PqbStatusError) || error.statusWord !== STATUS.UNKNOWN_INS) throw error;
+        capabilities = 0;
+      }
+      if (!(capabilities & 0x01))
+        throw new Error("This QSB app lacks stored vault identity checks; update it before new funding.");
+      const vault = await this.getVault(v, true);
+      if (vault.status !== "allocated" || vault.funded)
+        throw new Error("The vault must be allocated and unfunded before a sweep.");
+      const outputScript = tx.outputs[0].script;
+      if (outputScript.length !== 34 || outputScript[0] !== 0 || outputScript[1] !== 0x20 ||
+          !equalBytes(outputScript.subarray(2), vault.scriptHash))
+        throw new Error("The sweep output does not match the displayed vault script hash.");
+    }
     const D = DEPOSIT_STEP;
     await this.publicRead(
       INS.SIGN_DEPOSIT,
