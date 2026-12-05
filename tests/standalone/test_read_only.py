@@ -89,7 +89,9 @@ def test_public_export_requires_approval_and_can_be_revoked(backend, device, nav
 
     with pytest.raises(ExceptionRAPDU) as e:
         with client.get_deposit_address_display(0):
-            generic_review(device, navigator, "OK", True)
+            choose(device, navigator, True, ("Continue", "Cancel"))
+            generic_review(device, navigator, "OK", True,
+                           screen_change_before_first_instruction=False)
     assert e.value.status == Errors.SW_VAULT_STATE
     backend.wait_for_home_screen()
 

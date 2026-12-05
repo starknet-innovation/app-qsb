@@ -19,7 +19,7 @@ use crate::amount::MAX_MONEY;
 use crate::error::{Error, Result};
 use crate::hash::{finalize_double, Hashes, Sha256};
 use crate::pqb;
-use crate::record::{Funding, Record, State};
+use crate::record::{verify_record_derived, Funding, Record, State};
 use crate::script::{classify, p2wpkh, SmallScript};
 use crate::sighash::{p2wpkh_sighash_all, Bip143Common};
 use crate::tx::{OutputVisitor, OutputsParser, PrevTxParser, ScriptCapture};
@@ -466,8 +466,14 @@ impl<H: Hashes> SignDeposit<H> {
 ///
 /// The vault must be allocated by this device and never disclosed. A vault takes
 /// one funding: a sweep with a different txid is accepted only if it spends the
-/// recorded sweep's input, so at most one of the two can ever confirm.
-pub fn check_sweep<H: Hashes>(record: &Record, sweep: &SignDeposit<H>) -> Result<Funding> {
+/// recorded sweep's input, so at most one of the two can ever confirm. Reject a
+/// stored allocation whose root or script hash differs from the derived vault.
+pub fn check_sweep<H: Hashes>(
+    record: &Record,
+    sweep: &SignDeposit<H>,
+    derived_root: &[u8; 32],
+) -> Result<Funding> {
+    verify_record_derived(record, derived_root, &sweep.key.vault_script_hash)?;
     if record.state != State::Allocated || record.disclosure.is_some() {
         return Err(Error::VaultState);
     }
