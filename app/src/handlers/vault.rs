@@ -45,10 +45,8 @@ pub fn get_vault(command: Command<'_>, display: bool) -> Result<CommandResponse<
             vault.script_hash::<DeviceHashes>(),
         )
     };
-    let standing = record::standing(&Nvm, &crypto::wallet_id()?, v)?;
-    record::verify_derived(&standing, &root, &script_hash)?;
-    let status = record::status_byte(&standing);
-    let funded = matches!(&standing, Standing::Recorded(r) if r.funding.is_some());
+    let (status, funded) =
+        record::checked_vault_view(&Nvm, &crypto::wallet_id()?, v, &root, &script_hash)?;
     let comm = command.into_comm();
     if display && !ui::verify_vault(comm, v, &root, status, funded) {
         return Err(AppSW::Deny);

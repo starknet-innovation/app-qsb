@@ -34,7 +34,10 @@ the device and refuses unless the device still reports the same script, an
 allocated vault and no recorded funding. This check does not establish that the
 script has never been paid on chain; the funding wallet must check that too.
 Funding also requires firmware that advertises the stored vault identity check;
-older builds with the same version number are refused.
+older builds with the same version number are refused. Before updating the app,
+withdraw every funded vault: updating erases its records and leaves only the
+emergency withdrawal path. After updating, use a fresh seed or BIP-39
+passphrase for new funding.
 
 ## Test
 

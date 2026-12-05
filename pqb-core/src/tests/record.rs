@@ -163,6 +163,38 @@ fn corrupted_allocation_identity_is_rejected_before_funding() {
 }
 
 #[test]
+fn get_vault_view_rejects_mismatched_stored_hashes() {
+    let mut store = MemStore::new();
+    let derived = rec(7, State::Allocated);
+    record::put(&mut store, &derived).unwrap();
+    assert_eq!(
+        record::checked_vault_view(&store, &W, 7, &derived.root, &derived.script_hash),
+        Ok((1, false))
+    );
+
+    // GET_VAULT calls checked_vault_view before either its silent response or
+    // its display approval. These records decode and report allocated, yet the
+    // common path must return StoreCorrupt (mapped by the app to 0x6A93).
+    for field in ["root", "script_hash"] {
+        let mut corrupt = derived;
+        match field {
+            "root" => corrupt.root[0] ^= 1,
+            _ => corrupt.script_hash[0] ^= 1,
+        }
+        record::put(&mut store, &corrupt).unwrap();
+        assert_eq!(
+            record::standing(&store, &W, 7),
+            Ok(Standing::Recorded(corrupt))
+        );
+        assert_eq!(
+            record::checked_vault_view(&store, &W, 7, &derived.root, &derived.script_hash),
+            Err(Error::StoreCorrupt),
+            "{field}"
+        );
+    }
+}
+
+#[test]
 fn storage_exhaustion_refuses() {
     let mut s = MemStore::new();
     for v in 0..record::CAPACITY as u32 {

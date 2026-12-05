@@ -105,7 +105,10 @@ class DeviceLock(Lock):
                              % network)
         if not self.device.capabilities() & 0x01:
             raise VaultError('this QSB app lacks stored vault identity checks; update it '
-                             'before funding')
+                             'before new funding. First withdraw any funded vaults: an app '
+                             'update erases vault records and leaves only the emergency '
+                             'withdrawal path. Use a fresh seed or BIP-39 passphrase for '
+                             'new funding after the update')
         # A script can be read for any index, including one the device never allocated or has
         # already disclosed. Recheck at the point of funding: the state may have changed since
         # lock_from_device built this lock, and the user must see the vault and its status.

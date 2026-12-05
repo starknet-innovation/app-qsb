@@ -125,8 +125,11 @@ class TestLockFromDevice(unittest.TestCase):
                 dev = device(capability_bits=bits)
                 held = lock_from_device(dev, 7)
                 before = len(dev.transport.log)
-                with self.assertRaisesRegex(VaultError, 'lacks stored vault identity checks'):
+                with self.assertRaisesRegex(VaultError, 'lacks stored vault identity checks') as error:
                     held.assert_fundable('main')
+                self.assertIn('withdraw any funded vaults', str(error.exception))
+                self.assertIn('emergency withdrawal path', str(error.exception))
+                self.assertIn('fresh seed or BIP-39 passphrase', str(error.exception))
                 self.assertEqual(dev.transport.log[before:], [(0x05, 0)])
 
     def test_funding_rejects_a_stale_lock_after_device_seed_changes(self):

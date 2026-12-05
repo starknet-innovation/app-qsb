@@ -406,6 +406,23 @@ pub fn verify_derived(standing: &Standing, root: &[u8; 32], script_hash: &[u8; 3
     Ok(())
 }
 
+/// The single checked read used by GET_VAULT before either a silent response
+/// or a display approval. Keep the identity check with the status read so a
+/// caller cannot accidentally report an allocated, fundable corrupt record.
+pub fn checked_vault_view<S: Store>(
+    store: &S,
+    wallet: &[u8; 16],
+    v: u32,
+    root: &[u8; 32],
+    script_hash: &[u8; 32],
+) -> Result<(u8, bool)> {
+    let standing = standing(store, wallet, v)?;
+    verify_derived(&standing, root, script_hash)?;
+    let status = status_byte(&standing);
+    let funded = matches!(&standing, Standing::Recorded(r) if r.funding.is_some());
+    Ok((status, funded))
+}
+
 /// The status byte GET_VAULT reports.
 pub fn status_byte(s: &Standing) -> u8 {
     match s {
