@@ -1038,6 +1038,20 @@ test("parseRecord takes the 251 bytes GET_STATE returns, not the 256-byte slot",
   assert.throws(() => parseRecord(b.slice(0, 250)), /Unexpected record layout/);
 });
 
+test("getRecord rejects indices that would wrap to another record", async () => {
+  const sent: [number, number, string][] = [];
+  const app = new PqbApp({
+    async send(_c, ins, p1, _p2, data = Buffer.alloc(0)) {
+      sent.push([ins, p1, data.toString("hex")]);
+      return ok(ins === INS.GET_STATE ? recordBytes({ v: 0, state: 1, flags: 0 }) : new Uint8Array());
+    },
+  });
+  for (const index of [-1, 256, 1.5, NaN]) await assert.rejects(app.getRecord(index), /Invalid record index/);
+  assert.deepEqual(sent, []);
+  assert.equal((await app.getRecord(0)).v, 0);
+  assert.deepEqual(sent, [[INS.PUBLIC_EXPORT, 0, ""], [INS.GET_STATE, 1, "00"]]);
+});
+
 // ---- SIGN_DEPOSIT -----------------------------------------------------------
 
 test("signSweep streams START, INPUT + PREVTX per input, OUTPUTS, REVIEW and one SIGN per input", async () => {
