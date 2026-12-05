@@ -304,8 +304,9 @@ python3 tools/pqb_template.py /path/to/pqb
 ```
 
 On GitHub, [`ci.yml`](.github/workflows/ci.yml) runs the device builds and
-Speculos tests in the builder image on every push, and
-[`host_tests.yml`](.github/workflows/host_tests.yml) the host tests.
+Speculos tests in the builder image, including the Python adapter's device test
+on Nano S+. [`host_tests.yml`](.github/workflows/host_tests.yml) runs the host
+tests, including the Python adapter's host suite.
 
 ## Release
 

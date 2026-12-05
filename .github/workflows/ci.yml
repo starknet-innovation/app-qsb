@@ -70,6 +70,22 @@ jobs:
           source /opt/venv/bin/activate
           pip install -r tests/standalone/requirements.txt
           pytest tests/standalone --tb=short -v --device ${{ matrix.ragger }}
+      - name: Python PQB adapter against Speculos
+        if: matrix.device == 'nanosplus'
+        env:
+          PQB_SPECULOS: http://127.0.0.1:5000
+        run: |
+          source /opt/venv/bin/activate
+          python -m pip install ./clients/python
+          speculos_log=$(mktemp)
+          speculos --model nanosp --display headless --api-port 5000 \
+            app/target/nanosplus/release/app-qsb > "$speculos_log" 2>&1 &
+          speculos_pid=$!
+          trap 'status=$?; kill "$speculos_pid" 2>/dev/null || true; if [ "$status" -ne 0 ]; then cat "$speculos_log"; fi' EXIT
+          curl --fail --silent --show-error --retry 30 --retry-connrefused \
+            --retry-delay 1 --retry-max-time 30 --max-time 2 "$PQB_SPECULOS/events" > /dev/null
+          cd clients/python/tests
+          python -W ignore::ResourceWarning -m unittest -v test_device.TestRealApp
       # Keep the tested binaries of every main commit (and manual runs); PR builds are not kept.
       # app-hash.txt is the application hash the device shows at install.
       - name: Collect binaries

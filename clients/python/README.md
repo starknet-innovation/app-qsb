@@ -13,11 +13,6 @@ Ledger app holds, without changing pqb.
 over `SpeculosTransport(url)` or `LedgercommTransport()` (`pip install
 '.[usb]'`).
 
-**Access to pqb.** `fireblocks-labs/pqb` is a private repository: installing
-this package needs GitHub access to it (your own credentials locally; in CI, a
-read-only token in the `PQB_REPO_TOKEN` secret, without which the job is
-skipped).
-
 **Vault data export.** On the first silent vault read or the start of allocation,
 deposit signing or withdrawal, `PqbDevice` requests a ten-minute approval on
 the device and requests another if the grant expires. Allocation consumes the
