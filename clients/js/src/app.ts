@@ -314,6 +314,7 @@ export class PqbApp {
 
   /** The `i`-th record of this seed. */
   async getRecord(i: number): Promise<VaultRecord> {
+    if (!Number.isInteger(i) || i < 0 || i > 0xff) throw new Error(`Invalid record index: ${i}`);
     return parseRecord(await this.publicRead(INS.GET_STATE, 1, Uint8Array.of(i)));
   }
 
