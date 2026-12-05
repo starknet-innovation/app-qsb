@@ -135,6 +135,8 @@ export class PqbApp {
   private publicExportPending?: Promise<void>;
   private publicExportRevoking?: Promise<void>;
   private publicExportEpoch = 0;
+  private publicExportGeneration = 0;
+  private legacyPublicReads?: boolean;
   constructor(private readonly transport: ApduTransport) {}
 
   /** Ask on device to share vault addresses and records for ten minutes. */
@@ -146,6 +148,7 @@ export class PqbApp {
     const pending = this.exchange(INS.PUBLIC_EXPORT, 0).then(() => {
       if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked during approval.");
       this.publicExportApproved = true;
+      this.publicExportGeneration++;
     });
     this.publicExportPending = pending;
     try {
@@ -175,15 +178,30 @@ export class PqbApp {
 
   private async publicRead(ins: number, p1: number, data: Uint8Array = new Uint8Array()): Promise<Uint8Array> {
     const epoch = this.publicExportEpoch;
-    if (!this.publicExportApproved) await this.authorizePublicExport();
+    // Probe the new command first. Only QSB 0.3.0 may fall back to its
+    // pre-consent recovery reads when PUBLIC_EXPORT is unsupported.
+    if (!this.publicExportApproved && !this.legacyPublicReads) {
+      try {
+        await this.authorizePublicExport();
+      } catch (error) {
+        if (!(error instanceof PqbStatusError) || error.statusWord !== 0x6d00) throw error;
+        const { version, profile } = await this.getVersion();
+        if (version !== "0.3.0" || profile !== "PQB-v1") throw error;
+        this.legacyPublicReads = true;
+      }
+    }
     if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before the read.");
+    if (this.legacyPublicReads) return this.exchange(ins, p1, data);
+    const generation = this.publicExportGeneration;
     try {
       return await this.exchange(ins, p1, data);
     } catch (error) {
       if (!(error instanceof PqbStatusError) || error.statusWord !== STATUS.PUBLIC_EXPORT_UNAUTHORIZED) throw error;
       if (epoch !== this.publicExportEpoch) throw error;
-      this.publicExportApproved = false;
-      await this.authorizePublicExport();
+      if (this.publicExportGeneration === generation) {
+        this.publicExportApproved = false;
+        await this.authorizePublicExport();
+      }
       if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before the read.");
       return this.exchange(ins, p1, data);
     }
@@ -327,6 +345,10 @@ export class PqbApp {
     checkVault(v);
     const bytes = new TextEncoder().encode(message);
     if (bytes.length < 1 || bytes.length > SIGN_IN_MAX) throw new Error(`A sign-in challenge has 1 to ${SIGN_IN_MAX} bytes.`);
+    const { version, profile } = await this.getVersion();
+    const [major, minor] = version.split(".").map(Number);
+    if (profile !== "PQB-v1" || major === 0 && minor < 4)
+      throw new Error("SIGN_IN requires QSB app 0.4.0 or newer with PQB-v1 profile.");
     const data = concat(u32be(v), Uint8Array.of(bytes.length >> 8, bytes.length & 0xff), bytes);
     let response: Uint8Array = new Uint8Array();
     for (let i = 0; i < data.length; i += CHUNK) {

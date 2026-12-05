@@ -322,6 +322,85 @@ test("concurrent reads share one approval and revocation cancels a pending read"
   assert.deepEqual(sentSecond, [[0x15, 0], [0x15, 1]]);
 });
 
+test("a delayed expiry response reuses the newer approval", async () => {
+  let releaseFirst!: (response: Buffer) => void;
+  let releaseSecond!: (response: Buffer) => void;
+  const firstExpired = new Promise<Buffer>((resolve) => { releaseFirst = resolve; });
+  const secondExpired = new Promise<Buffer>((resolve) => { releaseSecond = resolve; });
+  let reads = 0;
+  let approvals = 0;
+  const app = new PqbApp({
+    async send(_c, ins) {
+      if (ins === 0x15) { approvals++; return ok(); }
+      if (ins === 0x14) {
+        reads++;
+        if (reads === 2) return firstExpired;
+        if (reads === 3) return secondExpired;
+        return ok(new Uint8Array(23));
+      }
+      return sw(0x6d00);
+    },
+  });
+  await app.getState();
+  const first = app.getState();
+  const second = app.getState();
+  releaseFirst(sw(0x6a98));
+  await first;
+  releaseSecond(sw(0x6a98));
+  await second;
+  assert.equal(approvals, 2);
+});
+
+test("0.3.0 recovery reads use the legacy public protocol", async () => {
+  const sent: number[] = [];
+  const app = new PqbApp({
+    async send(_c, ins) {
+      sent.push(ins);
+      if (ins === 0x15) return sw(0x6d00);
+      if (ins === 0x03) return ok(Buffer.from([0, 3, 0, ...Buffer.from("PQB-v1")]));
+      if (ins === 0x14) return ok(new Uint8Array(23));
+      return sw(0x6d00);
+    },
+  });
+  await app.getState();
+  await app.getState();
+  assert.deepEqual(sent, [0x15, 0x03, 0x14, 0x14]);
+});
+
+test("an unsupported export command on newer firmware does not downgrade", async () => {
+  const sent: number[] = [];
+  const app = new PqbApp({
+    async send(_c, ins) {
+      sent.push(ins);
+      if (ins === 0x03) return ok(Buffer.from([0, 4, 0, ...Buffer.from("PQB-v1")]));
+      return sw(0x6d00);
+    },
+  });
+  await assert.rejects(app.getState(), /6d00/i);
+  assert.deepEqual(sent, [0x15, 0x03]);
+});
+
+test("revocation during the legacy version probe cancels the queued read", async () => {
+  let releaseVersion!: (response: Buffer) => void;
+  const version = new Promise<Buffer>((resolve) => { releaseVersion = resolve; });
+  const sent: number[] = [];
+  const app = new PqbApp({
+    async send(_c, ins) {
+      sent.push(ins);
+      if (ins === 0x15) return sw(0x6d00);
+      if (ins === 0x03) return version;
+      return ok(new Uint8Array(23));
+    },
+  });
+  const read = app.getState();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const revoke = app.revokePublicExport();
+  releaseVersion(ok(Buffer.from([0, 3, 0, ...Buffer.from("PQB-v1")])));
+  await assert.rejects(read, /revoked/);
+  await assert.rejects(revoke, /6D00/i);
+  assert.equal(sent.includes(0x14), false);
+});
+
 test("a command refused during a status screen (0x6901) is resent", async () => {
   const replies = [sw(0x6901), sw(0x6901), ok(Buffer.from([0, 1, 0, ...Buffer.from("PQB-v1")]))];
   let calls = 0;
@@ -605,6 +684,7 @@ test("signIn streams vault, length and challenge, and builds the BIP-322 witness
   const app = new PqbApp({
     async send(_c, ins, p1, _p2, data = Buffer.alloc(0)) {
       sent.push([ins, p1, data.toString("hex")]);
+      if (ins === 0x03) return ok(Buffer.from([0, 4, 0, ...Buffer.from("PQB-v1")]));
       return ok(ins === 0x31 && sent.filter(([i]) => i === 0x31).length === 2
         ? Buffer.concat([Buffer.from(pub), Buffer.from([address.length]), Buffer.from(address), Buffer.from(sig)])
         : new Uint8Array());
@@ -625,4 +705,16 @@ test("signIn streams vault, length and challenge, and builds the BIP-322 witness
   sent.length = 0;
   await assert.rejects(app.signIn(5, "x".repeat(513)), /512/);
   assert.equal(sent.length, 0);
+});
+
+test("signIn refuses 0.3.0 before streaming changed response", async () => {
+  const sent: number[] = [];
+  const app = new PqbApp({
+    async send(_c, ins) {
+      sent.push(ins);
+      return ok(Buffer.from([0, 3, 0, ...Buffer.from("PQB-v1")]));
+    },
+  });
+  await assert.rejects(app.signIn(0, "challenge"), /0\.4\.0/);
+  assert.deepEqual(sent, [0x03]);
 });

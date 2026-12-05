@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0 (2026-12-05)
+
+- PUBLIC_EXPORT (`0x15`) adds a device-approved, ten-minute grant for vault
+  inventory and transaction matching; protected reads without it return `0x6A98`.
+  Revocation, expiry, and unrelated reviews cancel unfinished matching sessions.
+- SIGN_IN (`0x31`) returns the deposit public key alongside the address and
+  signature. Clients must check GET_VERSION before decoding its new response.
+- Rebuild funded vaults on 0.3.0 before upgrading: installing new firmware
+  erases the app's local records. The JS and Python clients retain 0.3.0's
+  legacy public recovery reads for this migration; 0.4.0 enforces consent.
+
 ## 0.3.0 (2026-12-01)
 
 - The app is named `QSB` again (device name, GET_APP_NAME, the `app-qsb`

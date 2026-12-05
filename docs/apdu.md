@@ -51,6 +51,11 @@ against a quantum adversary, and the review says so.
 
 Response: `major (1) || minor (1) || patch (1) || "PQB-v1"`.
 
+Version 0.4.0 adds PUBLIC_EXPORT, `0x6A98`, and a changed SIGN_IN response.
+Clients must check this version before decoding SIGN_IN. Version 0.3.0 has no
+PUBLIC_EXPORT command; its public reads can be used to rebuild a funded vault's
+recovery manifest before upgrading firmware, which erases local app records.
+
 ## GET_APP_NAME
 
 Response: the ASCII app name, `QSB`.
@@ -167,6 +172,11 @@ handled. Entering a blocking review clears the grant before the review begins;
 ALLOCATE consumes the grant before its first-use and final reviews. Clients
 should handle `0x6A98` by requesting a fresh device approval. This grant is
 separate from MENU_POINTS authorization.
+
+Expiry, revocation, renewal, and unrelated reviews discard unfinished
+SIGN_DEPOSIT/WITHDRAW matching sessions, so subsequent PREVTX steps cannot
+continue without fresh consent. A transaction already approved by its own
+review retains that independent signing or disclosure authorization.
 
 ## ALLOCATE
 

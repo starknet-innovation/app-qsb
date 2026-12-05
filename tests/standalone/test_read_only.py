@@ -125,12 +125,15 @@ def test_public_export_expires_without_extending_on_reads(backend, device, navig
     backend.wait_for_home_screen()
     backend.pause_ticker()
     try:
+        deposit_start = b"\x01" + idx(0) + struct.pack("<II", 2, 0) + b"\x01\x01"
+        client.send(Ins.SIGN_DEPOSIT, 0, deposit_start)
         for _ in range(3000):
             backend.send_tick()
         assert client.get_state().wallet_id == WALLET_ID
         for _ in range(3001):
             backend.send_tick()
         refused(Errors.SW_PUBLIC_EXPORT_UNAUTHORIZED, client.get_state)
+        refused(Errors.SW_BAD_STATE, client.send, Ins.SIGN_DEPOSIT, 2, b"\x00")
     finally:
         backend.resume_ticker()
 
@@ -141,10 +144,25 @@ def test_review_clears_export_grant_before_blocking(backend, device, navigator):
         choose(device, navigator, True, ("Share for 10 min", "Reject"))
     backend.wait_for_home_screen()
     assert client.get_state().wallet_id == WALLET_ID
+    deposit_start = b"\x01" + idx(0) + struct.pack("<II", 2, 0) + b"\x01\x01"
+    client.send(Ins.SIGN_DEPOSIT, 0, deposit_start)
     with client.get_vault_display(0):
         generic_review(device, navigator, "OK", True)
     backend.wait_for_home_screen()
     refused(Errors.SW_PUBLIC_EXPORT_UNAUTHORIZED, client.get_state)
+    refused(Errors.SW_BAD_STATE, client.send, Ins.SIGN_DEPOSIT, 2, b"\x00")
+
+
+def test_revoking_export_aborts_unfinished_transaction_matching(backend, device, navigator):
+    client = PqbCommandSender(backend)
+    with client.authorize_public_export():
+        choose(device, navigator, True, ("Share for 10 min", "Reject"))
+    backend.wait_for_home_screen()
+    prev = fx.funding(fx.script(4), 50_000, 0x24)
+    req = fx.withdrawal(4, prev, 0, [TxOut(48_000, fx.P2TR_DESTINATION)])
+    client.send(Ins.WITHDRAW, 0, req.start())
+    client.revoke_public_export()
+    refused(Errors.SW_BAD_STATE, client.send, Ins.WITHDRAW, 1, b"\x00")
 
 
 def test_read_only_refusals(backend):

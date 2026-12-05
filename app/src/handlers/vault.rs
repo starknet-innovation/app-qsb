@@ -203,20 +203,12 @@ pub fn get_state(
 }
 
 /// A session-scoped, time-limited approval for exporting public vault inventory.
-pub fn public_export<'a>(
-    command: Command<'a>,
-    revoke: bool,
-    ticks_left: &mut u16,
-) -> Result<CommandResponse<'a>, AppSW> {
+pub fn public_export(command: Command<'_>, revoke: bool) -> Result<CommandResponse<'_>, AppSW> {
     if !command.get_data().is_empty() {
         return Err(AppSW::WrongDataLength);
     }
     let comm = command.into_comm();
-    if revoke {
-        *ticks_left = 0;
-    } else {
-        // A fresh request never retains an earlier grant after a rejection.
-        *ticks_left = 0;
+    if !revoke {
         if !ui::authorize_public_export(comm) {
             return Err(AppSW::Deny);
         }

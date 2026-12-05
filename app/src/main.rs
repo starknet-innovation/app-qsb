@@ -190,6 +190,20 @@ struct App {
     public_export_ticks: u16,
 }
 
+impl App {
+    /// An unfinished transaction can still compare host data with a derived
+    /// address or script. Drop it when its export consent ends. A transaction
+    /// already approved on the device has its own authorization to finish.
+    fn clear_public_export(&mut self) {
+        self.public_export_ticks = 0;
+        if matches!(&self.session, Session::Deposit(s) if !s.is_approved())
+            || matches!(&self.session, Session::Withdraw(_))
+        {
+            self.session = Session::Idle;
+        }
+    }
+}
+
 const PUBLIC_EXPORT_TICKS: u16 = 6000;
 
 #[no_mangle]
@@ -216,7 +230,12 @@ extern "C" fn sample_main(_arg0: u32) {
             Event::Command(command) => command,
             // Every 100 ms while no screen blocks: the approval runs out.
             Event::Ticker => {
-                app.public_export_ticks = app.public_export_ticks.saturating_sub(1);
+                if app.public_export_ticks > 0 {
+                    app.public_export_ticks -= 1;
+                    if app.public_export_ticks == 0 {
+                        app.clear_public_export();
+                    }
+                }
                 if let Some(approved) = app.approved.as_mut() {
                     approved.ticks_left = approved.ticks_left.saturating_sub(1);
                     if approved.ticks_left == 0 {
@@ -241,21 +260,22 @@ extern "C" fn sample_main(_arg0: u32) {
         // to be collected. Any other command means the host gave up on it.
         let collecting = matches!(&app.session, Session::Deposit(s) if s.is_approved());
         let sign = matches!(ins, Instruction::SignDeposit(deposit::Step::Sign));
-        if collecting && !sign {
+        let revoke = matches!(ins, Instruction::PublicExport { revoke: true });
+        if collecting && !sign && !revoke {
             app.session = Session::Idle;
             screen.home();
         }
         // Likewise an approved disclosure, behind its spinner, ends with any
         // command but REVEAL_READ (and the session state is never resumed).
         let reading = matches!(ins, Instruction::RevealRead { .. });
-        if app.approved.is_some() && !reading {
+        if app.approved.is_some() && !reading && !revoke {
             app.approved = None;
             screen.home();
         }
 
         // NBGL reviews block the outer event loop (and its expiry ticker).
         // Never carry an export grant across a review the host can leave open.
-        if matches!(
+        let blocking_review = matches!(
             ins,
             Instruction::GetVault { display: true }
                 | Instruction::GetDepositAddress { display: true }
@@ -264,8 +284,28 @@ extern "C" fn sample_main(_arg0: u32) {
                 | Instruction::SignDeposit(deposit::Step::Review)
                 | Instruction::Withdraw(withdraw::Step::Review)
                 | Instruction::MenuPoints { op: 0 }
-        ) {
-            app.public_export_ticks = 0;
+        );
+        if blocking_review {
+            // The matching transaction's own final review is the transition
+            // to individual device approval. Other reviews end its session.
+            let own_transaction_review = matches!(
+                (&app.session, ins),
+                (
+                    Session::Deposit(_),
+                    Instruction::SignDeposit(deposit::Step::Review)
+                ) | (
+                    Session::Withdraw(_),
+                    Instruction::Withdraw(withdraw::Step::Review)
+                )
+            );
+            if own_transaction_review {
+                app.public_export_ticks = 0;
+            } else {
+                app.clear_public_export();
+            }
+        }
+        if matches!(ins, Instruction::PublicExport { .. }) {
+            app.clear_public_export();
         }
 
         let outcome = match handle(command, ins, &mut app) {
@@ -394,12 +434,10 @@ fn handle<'a>(
         Instruction::GetState { record } => {
             vault::get_state(command, record, app.public_export_ticks > 0)
         }
-        Instruction::PublicExport { revoke } => {
-            vault::public_export(command, revoke, &mut app.public_export_ticks)
-        }
+        Instruction::PublicExport { revoke } => vault::public_export(command, revoke),
         Instruction::Allocate => {
             let authorized = app.public_export_ticks > 0;
-            app.public_export_ticks = 0;
+            app.clear_public_export();
             vault::allocate(command, authorized)
         }
         Instruction::Retire => vault::retire(command),

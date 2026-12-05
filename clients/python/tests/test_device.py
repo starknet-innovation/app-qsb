@@ -155,10 +155,13 @@ class TestDisclosure(unittest.TestCase):
     def test_rejected_on_the_device(self):
         local = Lock.build(get(), SEED)
         ftx = funding_tx(local.script)
+        dev = device()
+        held = lock_from_device(dev, 7)
+        dev.transport.approve = False
         with self.assertRaises(DeviceError) as e:
-            self.assemble(lock_from_device(device(approve=False), 7), ftx,
-                          funding_tx=ftx.serialize())
+            self.assemble(held, ftx, funding_tx=ftx.serialize())
         self.assertEqual(e.exception.sw, 0x6985)
+        self.assertIn((0x40, 3), dev.transport.log)
 
     def test_pqbs_own_assembler_has_no_secrets_to_use(self):
         # Without the adapter, pqb's assembler meets an empty lock and cannot spend it.
@@ -252,6 +255,23 @@ class TestRealApp(unittest.TestCase):
 
 
 class TestPublicExport(unittest.TestCase):
+    def test_rejected_renewal_clears_fake_grant(self):
+        dev = device()
+        dev.authorize_public_export()
+        self.assertTrue(dev.transport.public_export_approved)
+        dev.transport.approve = False
+        with self.assertRaises(DeviceError) as e:
+            dev.authorize_public_export()
+        self.assertEqual(e.exception.sw, 0x6985)
+        self.assertFalse(dev.transport.public_export_approved)
+
+    def test_legacy_recovery_reads_do_not_request_unsupported_export(self):
+        dev = device()
+        dev.transport.version = (0, 3, 0)
+        recovered = lock_from_device(dev, 7)
+        self.assertEqual(recovered.script, Lock.build(get(), SEED).script)
+        self.assertNotIn((0x15, 0), dev.transport.log)
+
     def test_follow_up_read_retries_status_screen_refusals_with_a_bound(self):
         dev = device(status_refusals_after_export=2)
         with patch('pqb_ledger.device.time.sleep') as sleep:

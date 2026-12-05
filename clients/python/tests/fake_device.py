@@ -42,6 +42,7 @@ class FakeDevice:
         self.approve = approve
         self.authorized = None
         self.public_export_approved = False
+        self.version = (0, 4, 0)
         self.status_refusals_after_export = status_refusals_after_export
         self.status_refusals_left = 0
         self.records = {}         # v -> digest of the recorded disclosure
@@ -69,8 +70,11 @@ class FakeDevice:
 
     def _handle(self, ins, p1, data):
         if ins == 0x15:
+            if self.version < (0, 4, 0):
+                raise _Sw(0x6D00)
             if data or p1 not in (0, 1):
                 raise _Sw(0x6A87)
+            self.public_export_approved = False
             if p1 == 0 and not self.approve:
                 raise _Sw(0x6985)
             self.public_export_approved = p1 == 0
@@ -78,23 +82,23 @@ class FakeDevice:
                 self.status_refusals_left = self.status_refusals_after_export
             return b''
         if ins == 0x03:
-            return bytes([0, 2, 0]) + b'PQB-v1'
+            return bytes(self.version) + b'PQB-v1'
         if ins == 0x04:
             return b'QSB'
         if ins == 0x10:
-            if not self.public_export_approved:
+            if self.version >= (0, 4, 0) and not self.public_export_approved:
                 raise _Sw(0x6A98)
             _, lock = self._lock(data)
             start, count = data[4], data[5]
             return b''.join(_root_order(lock._res)[start:start + count])
         if ins == 0x11:
-            if p1 == 0 and not self.public_export_approved:
+            if self.version >= (0, 4, 0) and p1 == 0 and not self.public_export_approved:
                 raise _Sw(0x6A98)
             _, lock = self._lock(data)
             root = hashlib.sha256(b'PQB-v1/root' + b''.join(_root_order(lock._res))).digest()
             return root + hashlib.sha256(lock.script).digest() + bytes([1, 0])
         if ins == 0x12:
-            if not self.public_export_approved:
+            if self.version >= (0, 4, 0) and not self.public_export_approved:
                 raise _Sw(0x6A98)
             _, lock = self._lock(data)
             off = struct.unpack('>H', data[4:6])[0]
@@ -104,7 +108,7 @@ class FakeDevice:
         if ins == 0x42:
             return self._menu(p1, data)
         if ins == 0x40:
-            if p1 == 0 and not self.public_export_approved:
+            if self.version >= (0, 4, 0) and p1 == 0 and not self.public_export_approved:
                 raise _Sw(0x6A98)
             return self._withdraw(p1, data)
         if ins == 0x41:

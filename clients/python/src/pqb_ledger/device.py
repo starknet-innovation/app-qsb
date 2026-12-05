@@ -231,6 +231,10 @@ class PqbDevice:
         self._send(INS_PUBLIC_EXPORT, 1, b'', 'public export revocation')
 
     def _public_send(self, ins, p1=0, data=b'', what=''):
+        # 0.3.0 has no PUBLIC_EXPORT APDU. Keep its public recovery reads usable
+        # before a firmware update erases the app's local vault records.
+        if getattr(self, '_legacy_public_reads', False):
+            return self._send(ins, p1, data, what)
         if not self._public_export_approved:
             self.authorize_public_export()
         try:
@@ -251,10 +255,11 @@ class PqbDevice:
         return self._send(INS_NAME).decode()
 
     def check_app(self):
-        name, (_, profile) = self.app_name(), self.version()
+        name, (version, profile) = self.app_name(), self.version()
         if name != 'QSB' or profile != PROFILE.decode():
             raise PqbError('the device runs %r with profile %r, not the QSB app (%s)'
                            % (name, profile, PROFILE.decode()))
+        self._legacy_public_reads = version == '0.3.0'
 
     def commitments(self, v):
         """The 154 commitments in root order: c[0..109], m_pin, m_round0, m_round1, q."""
