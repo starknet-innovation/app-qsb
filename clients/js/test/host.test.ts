@@ -499,6 +499,28 @@ test("revocation cancels a queued read after an existing grant", async () => {
   assert.deepEqual(sent, [[INS.PUBLIC_EXPORT, 0], [INS.PUBLIC_EXPORT, 1]]);
 });
 
+test("revocation discards a public read response delivered after revocation", async () => {
+  let releaseRead!: (response: Buffer) => void;
+  let readSent!: () => void;
+  const delayedRead = new Promise<Buffer>((resolve) => { releaseRead = resolve; });
+  const entered = new Promise<void>((resolve) => { readSent = resolve; });
+  const sent: [number, number][] = [];
+  const app = new PqbApp({
+    async send(_c, ins, p1) {
+      sent.push([ins, p1]);
+      if (ins === INS.GET_STATE) { readSent(); return delayedRead; }
+      return ok();
+    },
+  });
+  await app.authorizePublicExport();
+  const read = app.getState();
+  await entered;
+  await app.revokePublicExport();
+  releaseRead(ok(new Uint8Array(23)));
+  await assert.rejects(read, /revoked/);
+  assert.deepEqual(sent, [[INS.PUBLIC_EXPORT, 0], [INS.GET_STATE, 0], [INS.PUBLIC_EXPORT, 1]]);
+});
+
 test("revocation stops a public read's internal busy retry", async () => {
   const sent: [number, number][] = [];
   let busySent!: () => void;

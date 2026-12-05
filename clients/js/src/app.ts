@@ -241,6 +241,10 @@ export class PqbApp {
         if (sw !== undefined) throw new PqbStatusError(sw);
         throw error;
       }
+      // The transport can deliver a read response after local revocation has
+      // completed. Never expose that response to a caller of a public read.
+      if (expectedEpoch !== undefined && expectedEpoch !== this.publicExportEpoch)
+        throw new Error("Vault data export was revoked before the command completed.");
       if (response.length < 2) throw new Error("Truncated APDU response.");
       const sw = response.readUInt16BE(response.length - 2);
       if (sw === SW_NOT_ACCEPTED && !withdrawStart && attempt < 20) {
