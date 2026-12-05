@@ -13,7 +13,7 @@ mod withdraw;
 pub mod support {
     use std::vec::Vec;
 
-    use k256::elliptic_curve::sec1::{FromEncodedPoint, ToEncodedPoint};
+    use k256::elliptic_curve::sec1::{FromSec1Point, ToSec1Point};
     use k256::elliptic_curve::PrimeField;
 
     use crate::hash::soft::Soft;
@@ -26,18 +26,18 @@ pub mod support {
         fn pubkey(d: &[u8; 32]) -> [u8; 33] {
             let key = k256::SecretKey::from_slice(d).unwrap();
             key.public_key()
-                .to_encoded_point(true)
+                .to_sec1_point(true)
                 .as_bytes()
                 .try_into()
                 .unwrap()
         }
 
         fn mul(point: &[u8; 65], k: &[u8; 32]) -> Option<[u8; 65]> {
-            let ep = k256::EncodedPoint::from_bytes(point).ok()?;
-            let p: Option<k256::AffinePoint> = k256::AffinePoint::from_encoded_point(&ep).into();
+            let ep = k256::Sec1Point::from_bytes(point).ok()?;
+            let p: Option<k256::AffinePoint> = k256::AffinePoint::from_sec1_point(&ep).into();
             let s: Option<k256::Scalar> = k256::Scalar::from_repr((*k).into()).into();
             let r = (k256::ProjectivePoint::from(p?) * s?).to_affine();
-            r.to_encoded_point(false).as_bytes().try_into().ok()
+            r.to_sec1_point(false).as_bytes().try_into().ok()
         }
     }
 
