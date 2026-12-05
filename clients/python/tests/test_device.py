@@ -309,6 +309,43 @@ class TestDisclosure(unittest.TestCase):
         self.assertEqual(approvals[0], 2)
         self.assertEqual(dev.transport.log[before:], [(0x15, 0), (0x40, 0), (0x15, 0)])
 
+    def test_busy_withdraw_start_is_not_resent_after_funding_changes(self):
+        ftx = funding_tx(Lock.build(get(), SEED).script)
+        funding = {'txid': ftx.txid_hex, 'vout': 1, 'amount': 100_000}
+        dev = device()
+        lock = lock_from_device(dev, 7)
+        chain = Chain(ftx)
+        exchange = dev.transport.exchange
+        starts = []
+
+        def busy_start(apdu):
+            if apdu[1:3] == b'\x40\x00':
+                starts.append(apdu)
+                dev.transport.log.append((0x40, 0))
+                chain.spent = True
+                return b'\x69\x01'
+            return exchange(apdu)
+
+        dev.transport.exchange = busy_start
+        with patch('pqb_ledger.device.time.sleep') as sleep:
+            with self.assertRaises(DeviceError) as e:
+                assemble_spend(lock, funding, DEST, ftx.serialize(), chain=chain,
+                               selection=self.SEL, menu_pick=self.PICK, pin_nonce=123456789)
+        self.assertEqual(e.exception.sw, 0x6901)
+        self.assertEqual(len(starts), 1)
+        sleep.assert_not_called()
+
+    def test_direct_withdraw_preflights_before_reading_device_script(self):
+        local = Lock.build(get(), SEED)
+        ftx = funding_tx(local.script)
+        funding = {'txid': ftx.txid_hex, 'vout': 1, 'amount': 100_000}
+        tx = adapter.unsigned_tx(funding, DEST, pin_nonce=123456789)
+        dev = device()
+        with self.assertRaisesRegex(PqbError, 'confirmed, unspent'):
+            dev.withdraw(7, tx, ftx.serialize(), self.SEL[0], self.SEL[1],
+                         [11, 0, 15], chain=Chain(ftx, spent=True))
+        self.assertEqual(dev.transport.log, [])
+
     def test_pqb_node_and_esplora_backends_reach_the_gate(self):
         ftx = funding_tx(Lock.build(get(), SEED).script)
         funding = {'txid': ftx.txid_hex, 'vout': 1, 'amount': 100_000}
@@ -536,6 +573,25 @@ class TestPublicExport(unittest.TestCase):
         recovered = lock_from_device(dev, 7)
         self.assertEqual(recovered.script, Lock.build(get(), SEED).script)
         self.assertNotIn((0x15, 0), dev.transport.log)
+
+    def test_direct_legacy_reads_and_withdraw_validate_before_fallback(self):
+        local = Lock.build(get(), SEED)
+        ftx = funding_tx(local.script)
+        funding = {'txid': ftx.txid_hex, 'vout': 1, 'amount': 100_000}
+        tx = adapter.unsigned_tx(funding, DEST, pin_nonce=123456789)
+        dev = device()
+        dev.transport.version = (0, 3, 0)
+        self.assertEqual(dev.vault(7)['status'], 'allocated')
+        self.assertEqual(dev.transport.log[:4], [(0x15, 0), (0x04, 0),
+                                                 (0x03, 0), (0x11, 0)])
+        direct = device()
+        direct.transport.version = (0, 3, 0)
+        direct.withdraw(7, tx, ftx.serialize(), TestDisclosure.SEL[0],
+                        TestDisclosure.SEL[1], [11, 0, 15], chain=Chain(ftx),
+                        expected_script=local.script)
+        self.assertEqual(direct.transport.log[:4], [(0x15, 0), (0x04, 0),
+                                                    (0x03, 0), (0x40, 0)])
+        self.assertEqual(direct.transport.log.count((0x15, 0)), 1)
 
     def test_follow_up_read_retries_status_screen_refusals_with_a_bound(self):
         dev = device(status_refusals_after_export=2)

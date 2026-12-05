@@ -117,6 +117,18 @@ fn status_text(status: u8) -> (&'static str, Option<&'static str>) {
 
 /// "PQB vault #v", the network, the root's fingerprint and the vault's status,
 /// for the user to compare with their records. Returns whether they confirmed.
+pub fn authorize_vault_lookup(comm: &mut Comm, v: u32) -> bool {
+    let question = format!("Check PQB vault #{}\non this device?", v);
+    NbglChoice::new().glyph(&QSB_SMALL).show(
+        comm,
+        &question,
+        "Check its stored identity and status",
+        "Continue",
+        "Cancel",
+    )
+}
+
+/// Show the checked identity and status for comparison with the user's records.
 pub fn verify_vault(comm: &mut Comm, v: u32, root: &[u8; 32], status: u8, funded: bool) -> bool {
     let fp = fingerprint_str(root);
     let number = format!("#{}", v);

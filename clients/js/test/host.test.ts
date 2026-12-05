@@ -32,6 +32,7 @@ import {
   type DisclosureResponse,
 } from "../src/index.js";
 import * as ref from "./reference.js";
+import { serializeOutputs } from "../src/tx.js";
 
 const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
 const unhex = (h: string) => new Uint8Array(Buffer.from(h, "hex"));
@@ -483,6 +484,40 @@ test("revocation during the legacy version probe cancels the queued read", async
   assert.equal(sent.includes(0x14), false);
 });
 
+test("revocation cancels a queued read after an existing grant", async () => {
+  const sent: [number, number][] = [];
+  const app = new PqbApp({
+    async send(_c, ins, p1) {
+      sent.push([ins, p1]);
+      return ok(ins === INS.GET_STATE ? new Uint8Array(23) : new Uint8Array());
+    },
+  });
+  await app.authorizePublicExport();
+  const read = app.getState();
+  await app.revokePublicExport();
+  await assert.rejects(read, /revoked/);
+  assert.deepEqual(sent, [[INS.PUBLIC_EXPORT, 0], [INS.PUBLIC_EXPORT, 1]]);
+});
+
+test("revocation stops a public read's internal busy retry", async () => {
+  const sent: [number, number][] = [];
+  let busySent!: () => void;
+  const busy = new Promise<void>((resolve) => { busySent = resolve; });
+  const app = new PqbApp({
+    async send(_c, ins, p1) {
+      sent.push([ins, p1]);
+      if (ins === INS.GET_STATE) { busySent(); return sw(0x6901); }
+      return ok();
+    },
+  });
+  await app.authorizePublicExport();
+  const read = app.getState();
+  await busy;
+  await app.revokePublicExport();
+  await assert.rejects(read, /revoked/);
+  assert.deepEqual(sent, [[INS.PUBLIC_EXPORT, 0], [INS.GET_STATE, 0], [INS.PUBLIC_EXPORT, 1]]);
+});
+
 test("a command refused during a status screen (0x6901) is resent", async () => {
   const replies = [sw(0x6901), sw(0x6901), ok(Buffer.from([0, 1, 0, ...Buffer.from("PQB-v1")]))];
   let calls = 0;
@@ -612,6 +647,57 @@ test("withdraw rechecks funding after an expired export grant is renewed", async
   assert.equal(checks, 3);
   assert.equal(approvals, 2);
   assert.equal(d.sent.filter(([ins, p1]) => ins === INS.WITHDRAW && p1 === 0).length, 1);
+});
+
+test("withdraw does not resend a busy START after funding can change", async () => {
+  const d = device();
+  const send = d.send.bind(d);
+  let starts = 0;
+  let spent = false;
+  d.send = async (cla, ins, p1, p2, data) => {
+    if (ins === INS.WITHDRAW && p1 === 0) {
+      starts++;
+      spent = true;
+      d.sent.push([ins, p1, data?.toString("hex") ?? ""]);
+      return sw(0x6901);
+    }
+    return send(cla, ins, p1, p2, data);
+  };
+  let checks = 0;
+  const reader: ChainReader = {
+    async network() { return "main"; },
+    async unspentOutput() {
+      checks++;
+      return spent ? null : { confirmations: 1, coinbase: false, script: vaultScript(CS), amount: 100_000n };
+    },
+  };
+  await assert.rejects(new PqbApp(d).withdraw(3, withdrawRequest(), CS, reader),
+    (error) => error instanceof PqbStatusError && error.statusWord === 0x6901);
+  assert.equal(starts, 1);
+  assert.equal(checks, 2);
+});
+
+test("withdraw cancels if export was revoked during its first chain lookup", async () => {
+  let release!: () => void;
+  let entered!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const lookup = new Promise<void>((resolve) => { entered = resolve; });
+  const reader: ChainReader = {
+    async network() { return "main"; },
+    async unspentOutput() {
+      entered();
+      await pending;
+      return { confirmations: 1, coinbase: false, script: vaultScript(CS), amount: 100_000n };
+    },
+  };
+  const d = device();
+  const app = new PqbApp(d);
+  const withdrawal = app.withdraw(3, withdrawRequest(), CS, reader);
+  await lookup;
+  await app.revokePublicExport();
+  release();
+  await assert.rejects(withdrawal, /revoked/);
+  assert.deepEqual(d.sent.map(([ins, p1]) => [ins, p1]), [[INS.PUBLIC_EXPORT, 1]]);
 });
 
 test("withdraw renews a consumed newer grant and rechecks before retrying START", async () => {
@@ -991,6 +1077,43 @@ test("signSweep streams START, INPUT + PREVTX per input, OUTPUTS, REVIEW and one
   assert.equal(sent.length, 0);
   await assert.rejects(app.signSweep(9, serializeTx({ ...parseTxOf(sweep), outputs: [{ amount: 1n, script: unhex("51") }, { amount: 1n, script: unhex("51") }] }), [other, legacy]), /outputs/);
   assert.equal(sent.length, 0);
+});
+
+test("signRefund pins caller buffers before export approval", async () => {
+  const deposit = unhex("0014" + "11".repeat(20));
+  const previous = Buffer.from(fundingTx(deposit, 70_000n));
+  const unsigned = Buffer.from(serializeTx({
+    version: 2,
+    inputs: [{ txid: sha256(sha256(previous)), vout: 0, scriptSig: new Uint8Array(), sequence: 0xfffffffd }],
+    outputs: [{ amount: 69_000n, script: unhex("0014" + "22".repeat(20)) }],
+    lockTime: 0,
+  }));
+  const expectedInput = hex(sha256(sha256(previous))) + "00000000fdffffff";
+  const expectedPrev = hex(previous);
+  const expectedOutputs = hex(serializeOutputs(parseTxOf(unsigned).outputs));
+  let release!: (response: Buffer) => void;
+  let entered!: () => void;
+  const approval = new Promise<Buffer>((resolve) => { release = resolve; });
+  const started = new Promise<void>((resolve) => { entered = resolve; });
+  const sent: [number, number, string][] = [];
+  const sig = ref.cosign(SEED, new Uint8Array(32).fill(1));
+  const app = new PqbApp({
+    async send(_c, ins, p1, _p2, data = Buffer.alloc(0)) {
+      sent.push([ins, p1, data.toString("hex")]);
+      if (ins === INS.PUBLIC_EXPORT) { entered(); return approval; }
+      return ok(ins === INS.SIGN_DEPOSIT && p1 === 5 ? sig : new Uint8Array());
+    },
+  });
+  const signing = app.signRefund(9, unsigned, [previous]);
+  await started;
+  unsigned.fill(0);
+  previous.fill(0);
+  release(ok());
+  await signing;
+  const depositCalls = sent.filter(([ins]) => ins === INS.SIGN_DEPOSIT);
+  assert.equal(depositCalls.find(([, p1]) => p1 === 1)?.[2], expectedInput);
+  assert.equal(depositCalls.filter(([, p1]) => p1 === 2).map(([, , data]) => data).join(""), expectedPrev);
+  assert.equal(depositCalls.filter(([, p1]) => p1 === 3).map(([, , data]) => data).join(""), expectedOutputs);
 });
 
 test("signIn streams vault, length and challenge, and builds the BIP-322 witness", async () => {

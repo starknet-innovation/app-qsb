@@ -42,7 +42,10 @@ def test_get_vault_display(backend, device, navigator, test_name, default_screen
     client = PqbCommandSender(backend)
     allocate(backend, device, navigator, first=True)
     with client.get_vault_display(0):
-        generic_review(device, navigator, "OK", True, (test_name, default_screenshot_path))
+        choose(device, navigator, True, ("Continue", "Cancel"),
+               screen_change_before_first_instruction=False)
+        generic_review(device, navigator, "OK", True, (test_name, default_screenshot_path),
+                       screen_change_before_first_instruction=False)
     vault = client.unpack_vault(client.get_async_response().data)
     assert (vault.root, vault.status, vault.funded) == (fx.root(0), Status.ALLOCATED, False)
     backend.wait_for_home_screen()
@@ -53,7 +56,10 @@ def test_get_vault_display_back(backend, device, navigator, test_name, default_s
     client = PqbCommandSender(backend)
     with pytest.raises(ExceptionRAPDU) as e:
         with client.get_vault_display(7):
-            generic_review(device, navigator, "OK", False, (test_name, default_screenshot_path))
+            choose(device, navigator, True, ("Continue", "Cancel"),
+                   screen_change_before_first_instruction=False)
+            generic_review(device, navigator, "OK", False, (test_name, default_screenshot_path),
+                           screen_change_before_first_instruction=False)
     assert e.value.status == Errors.SW_DENY
     backend.wait_for_home_screen()
 

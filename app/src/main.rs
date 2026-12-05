@@ -340,6 +340,7 @@ extern "C" fn sample_main(_arg0: u32) {
                 }
                 screen.home();
             }
+            Instruction::GetVault { display: true } if outcome.is_err() => screen.home(),
             Instruction::GetDepositAddress { display: true } if outcome.is_err() => screen.home(),
             Instruction::Allocate if reviewed => {
                 ui::message(comm, if ok { "Vault created" } else { "Rejected" }, ok);

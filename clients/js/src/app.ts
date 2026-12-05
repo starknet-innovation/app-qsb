@@ -196,11 +196,12 @@ export class PqbApp {
   private async publicRead(ins: number, p1: number, data: Uint8Array = new Uint8Array()): Promise<Uint8Array> {
     const epoch = this.publicExportEpoch;
     await this.ensurePublicExport(epoch);
-    if (this.legacyPublicReads) return this.exchange(ins, p1, data);
+    if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before the read.");
+    if (this.legacyPublicReads) return this.exchange(ins, p1, data, epoch);
     let generation = this.publicExportGeneration;
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this.exchange(ins, p1, data);
+        return await this.exchange(ins, p1, data, epoch);
       } catch (error) {
         if (!(error instanceof PqbStatusError) || error.statusWord !== STATUS.PUBLIC_EXPORT_UNAUTHORIZED) throw error;
         if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before the read.");
@@ -223,14 +224,17 @@ export class PqbApp {
    * a status screen is up is refused with 0x6901 without being processed, so it
    * is resent.
    */
-  async exchange(ins: number, p1: number, data: Uint8Array = new Uint8Array()): Promise<Uint8Array> {
+  async exchange(ins: number, p1: number, data: Uint8Array = new Uint8Array(), expectedEpoch?: number): Promise<Uint8Array> {
+    const withdrawStart = ins === INS.WITHDRAW && p1 === WITHDRAW_STEP.START;
     for (let attempt = 0; ; attempt++) {
+      if (expectedEpoch !== undefined && expectedEpoch !== this.publicExportEpoch)
+        throw new Error("Vault data export was revoked before the command.");
       let response: Buffer;
       try {
         response = await this.transport.send(CLA, ins, p1, 0x00, Buffer.from(data));
       } catch (error) {
         const sw = statusOf(error);
-        if (sw === SW_NOT_ACCEPTED && attempt < 20) {
+        if (sw === SW_NOT_ACCEPTED && !withdrawStart && attempt < 20) {
           await new Promise((r) => setTimeout(r, 250));
           continue;
         }
@@ -239,7 +243,7 @@ export class PqbApp {
       }
       if (response.length < 2) throw new Error("Truncated APDU response.");
       const sw = response.readUInt16BE(response.length - 2);
-      if (sw === SW_NOT_ACCEPTED && attempt < 20) {
+      if (sw === SW_NOT_ACCEPTED && !withdrawStart && attempt < 20) {
         await new Promise((r) => setTimeout(r, 250));
         continue;
       }
@@ -381,11 +385,11 @@ export class PqbApp {
    */
   private async signDeposit(kind: keyof typeof DEPOSIT_KIND, v: number, unsignedTx: Uint8Array, previousTxs: Uint8Array[]): Promise<Uint8Array[]> {
     checkVault(v);
-    const tx = parseTx(unsignedTx);
+    const tx = parseTx(Uint8Array.from(unsignedTx));
     if (tx.inputs.length < 1 || tx.inputs.length > 8) throw new Error("A deposit transaction has 1 to 8 inputs.");
     if (tx.outputs.length < 1 || tx.outputs.length > (kind === "sweep" ? 1 : 2)) throw new Error(`Too many outputs for a ${kind}.`);
     const known = previousTxs.map((raw) => {
-      const stripped = stripWitness(raw);
+      const stripped = stripWitness(Uint8Array.from(raw));
       return { stripped, txid: txidInternal(stripped) };
     });
     const prevs = tx.inputs.map((input) => {
@@ -427,6 +431,7 @@ export class PqbApp {
    */
   async withdraw(v: number, request: WithdrawRequest, commitments: Uint8Array[], chain: ChainReader): Promise<WithdrawResult> {
     checkVault(v);
+    const epoch = this.publicExportEpoch;
     // Nothing supplied by the caller may change while the chain request or APDUs await.
     const pinned: WithdrawRequest = {
       round0: Array.from(request.round0), round1: Array.from(request.round1),
@@ -444,6 +449,7 @@ export class PqbApp {
       throw new Error("The previous transaction's output is not this vault's script.");
     const prevTxid = txidInternal(prev);
     await assertConfirmedUnspentFunding(chain, prevTxid, pinned.vout, prevOut.script, prevOut.amount);
+    if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before withdrawal.");
     const transaction = withdrawalTx({ ...pinned, prevTxid });
     const binding = sha256(transaction);
     const digest = disclosureDigest(pinned, binding);
@@ -461,7 +467,6 @@ export class PqbApp {
         Uint8Array.from(pinned.round1),
         Uint8Array.from(pinned.picks),
       );
-    const epoch = this.publicExportEpoch;
     await this.ensurePublicExport(epoch);
     // Approval may block while the funding outpoint is spent. Read a fresh
     // chain-and-mempool snapshot immediately before the disclosure START.
@@ -470,7 +475,7 @@ export class PqbApp {
     let generation = this.publicExportGeneration;
     for (let attempt = 0; ; attempt++) {
       try {
-        await this.exchange(INS.WITHDRAW, W.START, start);
+        await this.exchange(INS.WITHDRAW, W.START, start, epoch);
         break;
       } catch (error) {
         if (!(error instanceof PqbStatusError) || error.statusWord !== STATUS.PUBLIC_EXPORT_UNAUTHORIZED ||

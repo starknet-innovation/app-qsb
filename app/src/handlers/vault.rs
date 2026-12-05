@@ -51,6 +51,10 @@ pub fn get_vault(
     if !display && !authorized {
         return Err(AppSW::ExportNotAuthorized);
     }
+    let comm = command.into_comm();
+    if display && !ui::authorize_vault_lookup(comm, v) {
+        return Err(AppSW::Deny);
+    }
     let (root, script_hash) = {
         let vault = crypto::vault(v)?;
         (
@@ -60,7 +64,6 @@ pub fn get_vault(
     };
     let (status, funded) =
         record::checked_vault_view(&Nvm, &crypto::wallet_id()?, v, &root, &script_hash)?;
-    let comm = command.into_comm();
     if display && !ui::verify_vault(comm, v, &root, status, funded) {
         return Err(AppSW::Deny);
     }

@@ -237,7 +237,7 @@ def verify_funding_on_chain(chain, prev_tx, txid, vout, expected_script):
         pos += n
         if i == vout:
             break
-    if script != expected_script:
+    if expected_script is not None and script != expected_script:
         raise PqbError('the funding output does not pay this vault script')
     if chain.network() != 'main':
         raise PqbError('withdrawal funding must be checked on mainnet')
@@ -294,7 +294,7 @@ class PqbDevice:
             sw = int.from_bytes(resp[-2:], 'big')
             # 0x6901 means the status screen did not process this APDU; resend
             # the identical bytes after it has had a chance to close.
-            if sw == 0x6901 and attempt < 20:
+            if sw == 0x6901 and not (ins == INS_WITHDRAW and p1 == 0) and attempt < 20:
                 time.sleep(0.25)
                 continue
             if sw != 0x9000:
@@ -316,20 +316,32 @@ class PqbDevice:
         self._public_export_approved = False
         self._send(INS_PUBLIC_EXPORT, 1, b'', 'public export revocation')
 
+    def _ensure_public_export(self):
+        if getattr(self, '_legacy_public_reads', False) or self._public_export_approved:
+            return
+        try:
+            self.authorize_public_export()
+        except DeviceError as e:
+            if e.sw != 0x6D00:
+                raise
+            # Only the exact QSB/PQB-v1 0.3.0 protocol may use the old reads.
+            self.check_app()
+            if not self._legacy_public_reads:
+                raise
+
     def _public_send(self, ins, p1=0, data=b'', what=''):
         # 0.3.0 has no PUBLIC_EXPORT APDU. Keep its public recovery reads usable
         # before a firmware update erases the app's local vault records.
         if getattr(self, '_legacy_public_reads', False):
             return self._send(ins, p1, data, what)
-        if not self._public_export_approved:
-            self.authorize_public_export()
+        self._ensure_public_export()
         try:
             return self._send(ins, p1, data, what)
         except DeviceError as e:
             if e.sw != 0x6A98:
                 raise
             self._public_export_approved = False
-            self.authorize_public_export()
+            self._ensure_public_export()
             return self._send(ins, p1, data, what)
 
     # --- public data -----------------------------------------------------------------------
@@ -470,13 +482,13 @@ class PqbDevice:
             raise PqbError('a disclosure is 8 + 9 table indices and 3 menu picks')
         if chain is None:
             raise PqbError('a chain reader is required before withdrawal disclosure')
+        # Check the previous transaction and chain before any device script
+        # read or export prompt, even when the caller did not supply a script.
+        verify_funding_on_chain(chain, prev_tx, txid, vout, expected_script)
         if expected_script is None:
             expected_script = self.script(v)
-        # Fail before prompting on an already unsafe outpoint, then recheck after
-        # the potentially long device approval before sending WITHDRAW START.
-        verify_funding_on_chain(chain, prev_tx, txid, vout, expected_script)
-        if not getattr(self, '_legacy_public_reads', False) and not self._public_export_approved:
-            self.authorize_public_export()
+            verify_funding_on_chain(chain, prev_tx, txid, vout, expected_script)
+        self._ensure_public_export()
         start = (_u32be(v) + struct.pack('<I', version) + txid
                  + struct.pack('<III', vout, seq, locktime) + bytes([n_out])
                  + bytes(round0) + bytes(round1) + bytes(picks))
@@ -487,7 +499,7 @@ class PqbDevice:
             if e.sw != 0x6A98 or getattr(self, '_legacy_public_reads', False):
                 raise
             self._public_export_approved = False
-            self.authorize_public_export()
+            self._ensure_public_export()
             verify_funding_on_chain(chain, prev_tx, txid, vout, expected_script)
             self._send(INS_WITHDRAW, 0, start, 'withdraw')
         self._stream(INS_WITHDRAW, 1, strip_witness(prev_tx), 'withdraw')

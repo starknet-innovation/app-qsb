@@ -106,9 +106,11 @@ Response: `R (32) || script hash (32) || status (1) || funded (1)`.
 
 `funded` is `1` when a funding output is recorded.
 If a stored record's root or script hash differs from the values derived from
-the seed, the command returns `0x6A93` before showing or returning the vault.
+the seed, the command returns `0x6A93` before showing or returning its identity
+or status. For `P1 = 0x01`, this check follows the initial device consent screen.
 
-With `P1 = 0x01` the device shows the vault number, the root's fingerprint
+With `P1 = 0x01`, the device first asks whether to inspect the requested vault
+number, before looking up its stored state. If accepted, it shows the root's fingerprint
 (first 8 bytes in four groups, e.g. `6c37 5dd4 d49e 27a6`) and its status, with
 a warning unless it is allocated and open for funding. `0x6985` if rejected.
 
@@ -316,6 +318,10 @@ START is checked before anything else: exactly 8 round-0 and 9 round-1 table
 indices in `[0, 108]`, strictly ascending within each round, none in both;
 `p0 < 12`, `p1 < 16`, `p2 < 16`. Otherwise `0x6A80`. `T` must have 1–4
 outputs (`0xB007` otherwise).
+
+A busy status screen may return `0x6901` without processing START. Host clients
+do not resend START automatically: they must repeat their chain and mempool
+funding check before another disclosure attempt.
 
 The previous transaction must hash to the outpoint and its output `vout` must be
 vault `v`'s script (`0xB006` otherwise). Each output of `T` must be a standard

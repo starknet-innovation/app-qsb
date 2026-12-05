@@ -80,7 +80,10 @@ def test_public_export_requires_approval_and_can_be_revoked(backend, device, nav
 
     # Per-vault review remains available without the broad export grant.
     with client.get_vault_display(0):
-        generic_review(device, navigator, "OK", True)
+        choose(device, navigator, True, ("Continue", "Cancel"),
+               screen_change_before_first_instruction=False)
+        generic_review(device, navigator, "OK", True,
+                       screen_change_before_first_instruction=False)
     assert client.unpack_vault(client.get_async_response().data).root == ROOT_0
     backend.wait_for_home_screen()
 
@@ -119,6 +122,16 @@ def test_rejected_public_export_clears_an_existing_grant(backend, device, naviga
     refused(Errors.SW_PUBLIC_EXPORT_UNAUTHORIZED, client.get_state)
 
 
+def test_vault_display_rejection_precedes_state_lookup(backend, device, navigator):
+    client = PqbCommandSender(backend)
+    with pytest.raises(ExceptionRAPDU) as e:
+        with client.get_vault_display(0):
+            choose(device, navigator, False, ("Continue", "Cancel"),
+                   screen_change_before_first_instruction=False)
+    assert e.value.status == Errors.SW_DENY
+    backend.wait_for_home_screen()
+
+
 def test_public_export_expires_without_extending_on_reads(backend, device, navigator):
     client = PqbCommandSender(backend)
     with client.authorize_public_export():
@@ -149,7 +162,10 @@ def test_review_clears_export_grant_before_blocking(backend, device, navigator):
     deposit_start = b"\x01" + idx(0) + struct.pack("<II", 2, 0) + b"\x01\x01"
     client.send(Ins.SIGN_DEPOSIT, 0, deposit_start)
     with client.get_vault_display(0):
-        generic_review(device, navigator, "OK", True)
+        choose(device, navigator, True, ("Continue", "Cancel"),
+               screen_change_before_first_instruction=False)
+        generic_review(device, navigator, "OK", True,
+                       screen_change_before_first_instruction=False)
     backend.wait_for_home_screen()
     # Probe the session before a refused state read can clear it as a side effect.
     refused(Errors.SW_BAD_STATE, client.send, Ins.SIGN_DEPOSIT, 1, DEPOSIT_INPUT)

@@ -35,8 +35,11 @@ PUBLIC_EXPORT consent. Withdraw every funded vault before a firmware update
 that erases the app's local records. As emergency preparation, use
 `lock_from_device(dev, v)` on 0.3.0 to rebuild needed recovery manifests; they
 do not replace withdrawal. The adapter recognizes QSB/PQB-v1 0.3.0 in
-`check_app()` and uses its legacy public reads for that rebuild; QSB 0.4.0
-requests device approval. There is no PUBLIC_EXPORT command to call on 0.3.0.
+`check_app()` or an exact-version fallback on the first direct public read and
+uses its legacy public reads for that rebuild; QSB 0.4.0 requests device
+approval. There is no PUBLIC_EXPORT command to call on 0.3.0. Withdrawal
+checks the chain before any device script read or consent prompt, then checks
+again just before disclosure starts.
 
 **Mainnet only.** The app binds every vault seed to mainnet; a `DeviceLock`
 refuses to be funded anywhere else, since a disclosure on a test network would
