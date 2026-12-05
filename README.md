@@ -178,10 +178,9 @@ expires at START, they renew consent and check the chain again before retrying.
 
 ## Install a release
 
-[Releases](https://github.com/starknet-innovation/app-qsb/releases) are
-pre-releases for testing. Ledger Live does not list the app, so it is
-side-loaded, and the device warns that it is not genuine. Use a device you
-keep for testing.
+[Releases](https://github.com/starknet-innovation/app-qsb/releases) are for
+testing. Ledger Live does not list the app, so it is side-loaded, and the
+device warns that it is not genuine. Use a device you keep for testing.
 
 Side-loading works on Nano S+, Stax, Flex and Apex P. Nano X does not accept
 side-loaded apps; its build is there for Speculos.
@@ -319,9 +318,10 @@ Speculos tests in the builder image on every push, and
    ```
 
 3. The Release workflow checks the tag against `Cargo.toml` and the changelog,
-   builds and tests every device, and creates a draft pre-release with one
-   archive per device, `SHA256SUMS` and the application hashes. Review the draft
-   on the Releases page and publish it.
+   builds and tests every device, and creates a draft GitHub release with one
+   archive per device, `SHA256SUMS` and the application hashes. The release
+   notes include the testing and side-loading warning. Review the draft on the
+   Releases page and publish it as a regular release.
 
 ## Open questions before a Ledger submission
 

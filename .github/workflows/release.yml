@@ -1,9 +1,9 @@
 name: Release
 
 # Pushing a tag vX.Y.Z builds and tests every device in Ledger's builder image
-# (pinned as in ci.yml), packages one archive per device, and creates a DRAFT
-# pre-release with the archives, SHA256SUMS and the application hashes. A person
-# reviews the draft and publishes it.
+# (pinned as in ci.yml), packages one archive per device, and creates a draft
+# GitHub release with the archives, SHA256SUMS and the application hashes. A
+# person reviews the draft and publishes it as a regular release.
 #
 # The tag must match app/Cargo.toml's version, and CHANGELOG.md must have a
 # "## X.Y.Z" section: its text becomes the release notes.
@@ -122,5 +122,5 @@ jobs:
             exit 1
           fi
           gh release create "$GITHUB_REF_NAME" qsb-*.tar.gz SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --draft --prerelease --verify-tag \
+            --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
             --title "QSB Ledger app $version" --notes-file notes.md
