@@ -50,6 +50,7 @@ export function bitcoinCoreChain(call: (method: string, params: unknown[]) => Pr
       if (!out || typeof out !== "object" || !Number.isInteger(out.confirmations) ||
           typeof out.coinbase !== "boolean" ||
           !Number.isSafeInteger(sats) || sats < 0 || sats > 21_000_000 * 100_000_000 ||
+          sats / 100_000_000 !== out.value ||
           !out.scriptPubKey || typeof out.scriptPubKey !== "object" ||
           typeof (out.scriptPubKey as Record<string, unknown>).hex !== "string")
         throw new Error("Bitcoin Core returned an invalid funding output.");

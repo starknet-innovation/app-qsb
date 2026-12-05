@@ -341,6 +341,59 @@ class TestDisclosure(unittest.TestCase):
                            pin_nonce=123456789)
         self.assertEqual(e.exception.sw, 0x6A90)
 
+    def test_assembly_uses_one_snapshot_when_chain_reader_mutates_callers(self):
+        local = Lock.build(get(), SEED)
+        ftx = funding_tx(local.script)
+        want = self.assemble(local, ftx)
+        funding = {'txid': ftx.txid_hex, 'vout': 1, 'amount': 100_000}
+        outputs = [(90_000, bytearray(DEST[0][1])), DEST[1]]
+        selection = [list(row) for row in self.SEL]
+
+        class MutatingChain(Chain):
+            def confirmed_unspent_output(self, txid, vout, script):
+                result = super().confirmed_unspent_output(txid, vout, script)
+                funding.update(txid='00' * 32, vout=0, amount=1)
+                outputs[0][1][:] = b'\x51' * len(outputs[0][1])
+                outputs[1] = (1, b'\x51')
+                selection[0][0] = 0
+                selection[1][0] = 1
+                return result
+
+        dev = device()
+        held = lock_from_device(dev, 7)
+        got = assemble_spend(held, funding, outputs, ftx.serialize(),
+                             chain=MutatingChain(ftx), selection=selection,
+                             menu_pick=self.PICK, pin_nonce=123456789)
+        self.assertEqual(got.raw_hex, want.raw_hex)
+        self.assertIn((0x40, 0), dev.transport.log)
+
+    def test_direct_withdraw_copies_mutable_request_before_chain_io(self):
+        ftx = funding_tx(Lock.build(get(), SEED).script)
+        funding = {'txid': ftx.txid_hex, 'vout': 1, 'amount': 100_000}
+        tx = bytearray(adapter.unsigned_tx(funding, DEST, pin_nonce=123456789))
+        prev_tx = bytearray(ftx.serialize())
+        round0 = list(self.SEL[0])
+        round1 = list(self.SEL[1])
+        picks = [self.PICK['pin'], self.PICK[0], self.PICK[1]]
+        script = bytearray(Lock.build(get(), SEED).script)
+        want = device().withdraw(7, bytes(tx), bytes(prev_tx), round0, round1, picks,
+                                 chain=Chain(ftx), expected_script=bytes(script))
+
+        class MutatingChain(Chain):
+            def confirmed_unspent_output(self, txid, vout, expected_script):
+                result = super().confirmed_unspent_output(txid, vout, expected_script)
+                tx[:] = b'\x00' * len(tx)
+                prev_tx[:] = b'\x00' * len(prev_tx)
+                round0[:] = [0] * len(round0)
+                round1[:] = [0] * len(round1)
+                picks[:] = [0] * len(picks)
+                script[:] = b'\x00' * len(script)
+                return result
+
+        got = device().withdraw(7, tx, prev_tx, round0, round1, picks,
+                                chain=MutatingChain(ftx), expected_script=script)
+        self.assertEqual(vars(got), vars(want))
+
     def test_rejected_on_the_device(self):
         local = Lock.build(get(), SEED)
         ftx = funding_tx(local.script)

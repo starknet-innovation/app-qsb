@@ -280,8 +280,17 @@ def assemble_spend(lock, funding, outputs, funding_tx, selection=None, menu_pick
     import l1run
     if kw.get('n_in', 0) != 0:
         raise VaultError('a device-held vault is spent by a one-input transaction')
-    selection = selection or l1run.default_subsets(lock._res['params'])
-    menu_pick = dict(menu_pick or {})
+    # One immutable request must drive both the device disclosure and pqb's final assembly.
+    # The chain lookup can block while a caller changes lists, dictionaries or bytearrays.
+    funding = copy.deepcopy(funding)
+    outputs = [(int(amount), bytes(script)) for amount, script in outputs]
+    selection = [list(row) for row in
+                 (selection or l1run.default_subsets(lock._res['params']))]
+    menu_pick = copy.deepcopy(menu_pick or {})
+    kw = dict(kw)
+    for key in ('hash_pick', 'puzzle_keys', '_fault_inject'):
+        if key in kw:
+            kw[key] = copy.deepcopy(kw[key])
     picks = [menu_pick.get('pin', 0), menu_pick.get(0, 0), menu_pick.get(1, 0)]
     t = unsigned_tx(funding, outputs, **{k: kw[k] for k in
                                          ('locktime', 'version', 'sequence', 'pin_nonce')
