@@ -38,14 +38,23 @@ def test_allocate(backend, device, navigator, test_name, default_screenshot_path
     refused(Errors.SW_INVALID_DATA, client.get_record, 2)
 
 
+def review_vault_lookup(backend, device, navigator, vault_index, confirm, compare):
+    if not device.is_nano:
+        backend.wait_for_text_on_screen("^Continue$")
+    choose(device, navigator, True, ("Continue", "Cancel"),
+           screen_change_before_first_instruction=False)
+    if not device.is_nano:
+        # A screen change can be an intermediate frame between the choice and the review.
+        backend.wait_for_text_on_screen(f"^Verify PQB vault #{vault_index}$")
+    generic_review(device, navigator, "OK", confirm, compare,
+                   screen_change_before_first_instruction=False)
+
+
 def test_get_vault_display(backend, device, navigator, test_name, default_screenshot_path):
     client = PqbCommandSender(backend)
     allocate(backend, device, navigator, first=True)
     with client.get_vault_display(0):
-        choose(device, navigator, True, ("Continue", "Cancel"),
-               screen_change_before_first_instruction=False)
-        generic_review(device, navigator, "OK", True, (test_name, default_screenshot_path),
-                       screen_change_before_first_instruction=not device.is_nano)
+        review_vault_lookup(backend, device, navigator, 0, True, (test_name, default_screenshot_path))
     vault = client.unpack_vault(client.get_async_response().data)
     assert (vault.root, vault.status, vault.funded) == (fx.root(0), Status.ALLOCATED, False)
     backend.wait_for_home_screen()
@@ -56,10 +65,7 @@ def test_get_vault_display_back(backend, device, navigator, test_name, default_s
     client = PqbCommandSender(backend)
     with pytest.raises(ExceptionRAPDU) as e:
         with client.get_vault_display(7):
-            choose(device, navigator, True, ("Continue", "Cancel"),
-                   screen_change_before_first_instruction=False)
-            generic_review(device, navigator, "OK", False, (test_name, default_screenshot_path),
-                           screen_change_before_first_instruction=not device.is_nano)
+            review_vault_lookup(backend, device, navigator, 7, False, (test_name, default_screenshot_path))
     assert e.value.status == Errors.SW_DENY
     backend.wait_for_home_screen()
 
