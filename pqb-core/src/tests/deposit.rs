@@ -353,14 +353,14 @@ fn commands_out_of_order() {
     );
 }
 
-fn record(state: State, funding: Option<Funding>) -> Record {
+fn record(state: State, funding: Option<Funding>, script_hash: [u8; 32]) -> Record {
     Record {
         wallet: [1; 16],
         v: 3,
         state,
         emergency: false,
         root: [2; 32],
-        script_hash: [3; 32],
+        script_hash,
         funding,
         disclosure: None,
     }
@@ -375,12 +375,20 @@ fn one_funding_per_vault() {
     let funding = s.funding().unwrap();
 
     assert_eq!(
-        check_sweep(&record(State::Allocated, None), &s),
+        check_sweep(
+            &record(State::Allocated, None, f.key.vault_script_hash),
+            &s,
+            &[2; 32]
+        ),
         Ok(funding)
     );
     // The same sweep again: fine.
     assert_eq!(
-        check_sweep(&record(State::Allocated, Some(funding)), &s),
+        check_sweep(
+            &record(State::Allocated, Some(funding), f.key.vault_script_hash),
+            &s,
+            &[2; 32]
+        ),
         Ok(funding)
     );
     // Another sweep that spends the recorded sweep's input: they conflict, fine.
@@ -389,7 +397,11 @@ fn one_funding_per_vault() {
         ..funding
     };
     assert_eq!(
-        check_sweep(&record(State::Allocated, Some(replaced)), &s),
+        check_sweep(
+            &record(State::Allocated, Some(replaced), f.key.vault_script_hash),
+            &s,
+            &[2; 32]
+        ),
         Ok(funding)
     );
     // A sweep that could confirm alongside the recorded one: refused.
@@ -399,13 +411,34 @@ fn one_funding_per_vault() {
         ..funding
     };
     assert_eq!(
-        check_sweep(&record(State::Allocated, Some(unrelated)), &s),
+        check_sweep(
+            &record(State::Allocated, Some(unrelated), f.key.vault_script_hash),
+            &s,
+            &[2; 32]
+        ),
         Err(Error::Conflict)
     );
     for state in [State::Exposed, State::Retired, State::Unknown] {
         assert_eq!(
-            check_sweep(&record(state, None), &s),
+            check_sweep(&record(state, None, f.key.vault_script_hash), &s, &[2; 32]),
             Err(Error::VaultState)
         );
     }
+}
+
+#[test]
+fn sweep_rejects_mismatched_stored_identity() {
+    let f = fixture();
+    let (tx, prevs) = sweep_tx(&f, &[60_000], 1_000);
+    let refs: Vec<&Transaction> = prevs.iter().collect();
+    let (s, _) = stream(Kind::Sweep, f.key, &tx, &refs, 250).unwrap();
+    let mut stored = record(State::Allocated, None, f.key.vault_script_hash);
+    stored.script_hash[0] ^= 1;
+
+    // Both records decode cleanly, but neither identifies this vault.
+    // The device must refuse to approve funding it.
+    assert_eq!(check_sweep(&stored, &s, &[2; 32]), Err(Error::StoreCorrupt));
+    stored.script_hash[0] ^= 1;
+    stored.root[0] ^= 1;
+    assert_eq!(check_sweep(&stored, &s, &[2; 32]), Err(Error::StoreCorrupt));
 }

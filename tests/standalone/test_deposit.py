@@ -9,7 +9,7 @@ import pytest
 pytestmark = pytest.mark.usefixtures("public_export")
 from application_client import fixtures as fx
 from application_client.bitcoin import TxOut, bip143_sighash, hash160, verify
-from application_client.flows import allocate, generic_review, refused, sign_sweep
+from application_client.flows import allocate, choose, generic_review, refused, sign_sweep
 from application_client.pqb_command_sender import Errors, Kind, PqbCommandSender, Status
 from ragger.error import ExceptionRAPDU
 
@@ -23,7 +23,9 @@ def check_signatures(v, tx, values, sigs):
 def unavailable_deposit_address(client, backend, device, navigator, v):
     with pytest.raises(ExceptionRAPDU) as e:
         with client.get_deposit_address_display(v):
-            generic_review(device, navigator, "OK", True)
+            choose(device, navigator, True, ("Continue", "Cancel"))
+            generic_review(device, navigator, "OK", True,
+                           screen_change_before_first_instruction=False)
     assert e.value.status == Errors.SW_VAULT_STATE
     backend.wait_for_home_screen()
 
@@ -36,6 +38,7 @@ def test_deposit_address_display(backend, device, navigator, scenario_navigator,
     unavailable_deposit_address(client, backend, device, navigator, 1)
     client.revoke_public_export()  # Individual address review works without broad export approval.
     with client.get_deposit_address_display(0):
+        choose(device, navigator, True, ("Continue", "Cancel"))
         scenario_navigator.address_review_approve(test_name=test_name)
     pubkey, address = client.unpack_deposit_address(client.get_async_response().data)
     assert pubkey == fx.deposit_pubkey(0)
@@ -48,9 +51,22 @@ def test_deposit_address_reject(backend, device, navigator, scenario_navigator, 
     allocate(backend, device, navigator, first=True)
     with pytest.raises(ExceptionRAPDU) as e:
         with client.get_deposit_address_display(0):
+            choose(device, navigator, True, ("Continue", "Cancel"))
             scenario_navigator.address_review_reject(test_name=test_name)
     assert e.value.status == Errors.SW_DENY
     backend.wait_for_home_screen()
+
+
+def test_deposit_address_lookup_rejects_before_state(backend, device, navigator):
+    client = PqbCommandSender(backend)
+    for allocated in (False, True):
+        if allocated:
+            allocate(backend, device, navigator, first=True)
+        with pytest.raises(ExceptionRAPDU) as e:
+            with client.get_deposit_address_display(0):
+                choose(device, navigator, False, ("Continue", "Cancel"))
+        assert e.value.status == Errors.SW_DENY
+        backend.wait_for_home_screen()
 
 
 def test_sweep(backend, device, navigator, scenario_navigator, test_name):

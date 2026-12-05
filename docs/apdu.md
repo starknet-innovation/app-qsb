@@ -132,10 +132,13 @@ Data: `v (4)`.
 Response: `compressed public key (33) || address length (1) || address (ASCII)`,
 the P2WPKH address of the vault's deposit key `dd`.
 
-With `P1 = 0x01` the address is shown for comparison, and only for a vault that
-is allocated, never disclosed and not yet funded (`0x6A94` otherwise). For
-other vault states, the device requires an individual vault review before
-returning `0x6A94`; rejecting that review returns `0x6985`.
+With `P1 = 0x01` the device first asks permission to inspect the requested
+vault number, before reading its stored identity or status. A mismatched stored
+root or script hash returns `0x6A93` before any address is shown. The address
+is shown for comparison only for a vault that is allocated, never disclosed
+and not yet funded (`0x6A94` otherwise). For other vault states, the device
+shows an individual vault review before returning `0x6A94`; rejecting either
+review returns `0x6985`.
 
 ## GET_STATE
 
@@ -242,6 +245,8 @@ vault must be allocated and never disclosed. A vault takes one funding: a sweep
 with another txid is accepted only if it spends an input of the recorded sweep,
 so at most one can confirm (`0x6A90` otherwise). On approval the funding output
 (txid, 0, value) is recorded before any signature is returned.
+The stored allocation root and script hash must still match those derived from
+the seed; a mismatch returns `0x6A93` before the funding review.
 
 `kind` `0x02` refund: 1–8 inputs, one or two outputs to P2PKH, P2SH, P2WPKH,
 P2WSH or P2TR addresses, one of which may return change to the deposit address.

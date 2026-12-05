@@ -399,9 +399,15 @@ pub fn standing<S: Store>(store: &S, wallet: &[u8; 16], v: u32) -> Result<Standi
 /// contain different hashes, which would make a funded vault undisclosable.
 pub fn verify_derived(standing: &Standing, root: &[u8; 32], script_hash: &[u8; 32]) -> Result<()> {
     if let Standing::Recorded(r) = standing {
-        if r.root != *root || r.script_hash != *script_hash {
-            return Err(Error::StoreCorrupt);
-        }
+        verify_record_derived(r, root, script_hash)?;
+    }
+    Ok(())
+}
+
+/// A recorded allocation must still identify the vault derived from this seed.
+pub fn verify_record_derived(r: &Record, root: &[u8; 32], script_hash: &[u8; 32]) -> Result<()> {
+    if r.root != *root || r.script_hash != *script_hash {
+        return Err(Error::StoreCorrupt);
     }
     Ok(())
 }

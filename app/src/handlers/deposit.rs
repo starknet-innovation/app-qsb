@@ -110,7 +110,7 @@ pub fn handle<'a>(
                     _ => return Err(AppSW::VaultState),
                 };
                 Some(Record {
-                    funding: Some(check_sweep(&r, &s.tx)?),
+                    funding: Some(check_sweep(&r, &s.tx, &s.root)?),
                     ..r
                 })
             } else {

@@ -105,22 +105,23 @@ pub fn get_deposit_address(
     if !display && !authorized {
         return Err(AppSW::ExportNotAuthorized);
     }
-    let pubkey = {
-        let vault = crypto::vault(v)?;
-        let mut dd = vault.deposit_key::<DeviceHashes>();
-        let pubkey = DeviceCurve::pubkey(&dd);
-        crypto::wipe(&mut dd);
-        pubkey
-    };
-    let script = p2wpkh(&hash160::<DeviceHashes>(&pubkey));
-    let address = address::from_script::<DeviceHashes>(&script)?;
+    let comm = command.into_comm();
+    // The host may request any index. Obtain consent before looking up its
+    // stored identity or status, as GET_VAULT does.
+    if display && !ui::authorize_vault_lookup(comm, v) {
+        return Err(AppSW::Deny);
+    }
+    let vault = crypto::vault(v)?;
     let standing = if display {
-        Some(record::standing(&Nvm, &crypto::wallet_id()?, v)?)
+        let root = vault.root::<DeviceHashes>();
+        let script_hash = vault.script_hash::<DeviceHashes>();
+        let standing = record::standing(&Nvm, &crypto::wallet_id()?, v)?;
+        record::verify_derived(&standing, &root, &script_hash)?;
+        Some((standing, root))
     } else {
         None
     };
-    let comm = command.into_comm();
-    if let Some(standing) = standing {
+    if let Some((standing, root)) = standing {
         // Shown as a place to pay only while the vault can take its one funding.
         let open = matches!(
             &standing,
@@ -135,7 +136,6 @@ pub fn get_deposit_address(
             // A status-specific refusal before a screen leaks the vault's
             // allocation state to an untrusted host. Use the same individual
             // vault review as GET_VAULT before returning it.
-            let root = crypto::vault(v)?.root::<DeviceHashes>();
             let status = record::status_byte(&standing);
             let funded = matches!(&standing, Standing::Recorded(r) if r.funding.is_some());
             if !ui::verify_vault(comm, v, &root, status, funded) {
@@ -144,6 +144,11 @@ pub fn get_deposit_address(
             return Err(AppSW::VaultState);
         }
     }
+    let mut dd = vault.deposit_key::<DeviceHashes>();
+    let pubkey = DeviceCurve::pubkey(&dd);
+    crypto::wipe(&mut dd);
+    let script = p2wpkh(&hash160::<DeviceHashes>(&pubkey));
+    let address = address::from_script::<DeviceHashes>(&script)?;
     if display && !ui::verify_deposit_address(comm, v, address.as_str()) {
         return Err(AppSW::Deny);
     }
