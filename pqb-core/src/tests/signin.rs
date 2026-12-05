@@ -24,7 +24,7 @@ fn bip322_key() -> k256::ecdsa::SigningKey {
 
 fn compressed(key: &k256::ecdsa::SigningKey) -> [u8; 33] {
     key.verifying_key()
-        .to_encoded_point(true)
+        .to_sec1_point(true)
         .as_bytes()
         .try_into()
         .unwrap()

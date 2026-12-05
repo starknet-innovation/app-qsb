@@ -110,14 +110,14 @@ fn der_low_s() {
     let key = k256::ecdsa::SigningKey::from_slice(&[7u8; 32]).unwrap();
     for i in 0..64u8 {
         let digest = [i; 32];
-        let (sig, _) = key.sign_prehash_recoverable(&digest).unwrap();
+        let (sig, _) = key.sign_prehash_recoverable(&digest);
         // k256 already signs low-S: flip it to high-S to test normalisation.
         let high = k256::ecdsa::Signature::from_scalars(sig.r().to_bytes(), (-*sig.s()).to_bytes())
             .unwrap();
         for input in [sig.to_der(), high.to_der()] {
             let out = normalize_low_s(input.as_bytes()).unwrap();
             let parsed = k256::ecdsa::Signature::from_der(out.as_bytes()).unwrap();
-            assert!(parsed.normalize_s().is_none(), "S must be low");
+            assert_eq!(parsed.normalize_s(), parsed, "S must be low");
             assert_eq!(out.as_bytes(), sig.to_der().as_bytes());
             key.verifying_key()
                 .verify_prehash(&digest, &parsed)
