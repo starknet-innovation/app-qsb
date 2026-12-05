@@ -208,10 +208,8 @@ pub fn public_export(command: Command<'_>, revoke: bool) -> Result<CommandRespon
         return Err(AppSW::WrongDataLength);
     }
     let comm = command.into_comm();
-    if !revoke {
-        if !ui::authorize_public_export(comm) {
-            return Err(AppSW::Deny);
-        }
+    if !revoke && !ui::authorize_public_export(comm) {
+        return Err(AppSW::Deny);
     }
     Ok(comm.begin_response())
 }
