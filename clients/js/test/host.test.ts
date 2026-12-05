@@ -804,6 +804,8 @@ test("Bitcoin Core adapter fails closed on absent, immature and malformed RPC re
     ["immature coinbase", goodInfo, { ...goodOut, coinbase: true, confirmations: 99 }],
     ["missing coinbase flag", goodInfo, { confirmations: 1, value: 0.001, scriptPubKey: goodOut.scriptPubKey }],
     ["malformed amount", goodInfo, { ...goodOut, value: "0.001" }],
+    ["fractional satoshi rounded to expected amount", goodInfo, { ...goodOut, value: 0.001000004 }],
+    ["fractional satoshi below one satoshi", goodInfo, { ...goodOut, value: 0.000000001 }],
     ["malformed script", goodInfo, { ...goodOut, scriptPubKey: { hex: "not hex" } }],
   ];
   for (const [label, info, out] of cases) {

@@ -474,6 +474,10 @@ class PqbDevice:
                  expected_script=None):
         """Disclose vault v's secrets for the withdrawal `tx` (one input, the vault output; its
         scriptSig empty). The user reviews the destinations and fee on the device first."""
+        tx, prev_tx = bytes(tx), bytes(prev_tx)
+        round0, round1, picks = bytes(round0), bytes(round1), bytes(picks)
+        if expected_script is not None:
+            expected_script = bytes(expected_script)
         version, ins, outputs, n_out, locktime = parse_tx(tx)
         if len(ins) != 1 or ins[0][2]:
             raise PqbError('a PQB withdrawal has one input, with an empty scriptSig')
