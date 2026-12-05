@@ -467,19 +467,26 @@ export class PqbApp {
     // chain-and-mempool snapshot immediately before the disclosure START.
     await assertConfirmedUnspentFunding(chain, prevTxid, pinned.vout, prevOut.script, prevOut.amount);
     if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before withdrawal.");
-    const generation = this.publicExportGeneration;
-    try {
-      await this.exchange(INS.WITHDRAW, W.START, start);
-    } catch (error) {
-      if (!(error instanceof PqbStatusError) || error.statusWord !== STATUS.PUBLIC_EXPORT_UNAUTHORIZED ||
-          this.legacyPublicReads || epoch !== this.publicExportEpoch) throw error;
-      if (this.publicExportGeneration === generation) {
-        this.publicExportApproved = false;
-        await this.authorizePublicExport();
+    let generation = this.publicExportGeneration;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.exchange(INS.WITHDRAW, W.START, start);
+        break;
+      } catch (error) {
+        if (!(error instanceof PqbStatusError) || error.statusWord !== STATUS.PUBLIC_EXPORT_UNAUTHORIZED ||
+            this.legacyPublicReads) throw error;
+        if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before withdrawal.");
+        if (attempt >= 2) throw error;
+        if (this.publicExportPending) {
+          await this.publicExportPending;
+        } else if (!this.publicExportApproved || this.publicExportGeneration === generation) {
+          this.publicExportApproved = false;
+          await this.authorizePublicExport();
+        }
+        await assertConfirmedUnspentFunding(chain, prevTxid, pinned.vout, prevOut.script, prevOut.amount);
+        if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before withdrawal.");
+        generation = this.publicExportGeneration;
       }
-      await assertConfirmedUnspentFunding(chain, prevTxid, pinned.vout, prevOut.script, prevOut.amount);
-      if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before withdrawal.");
-      await this.exchange(INS.WITHDRAW, W.START, start);
     }
     await this.stream(INS.WITHDRAW, W.PREVTX, prev);
     await this.stream(INS.WITHDRAW, W.OUTPUTS, serializeOutputs(pinned.outputs));

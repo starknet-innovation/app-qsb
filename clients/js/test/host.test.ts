@@ -614,6 +614,53 @@ test("withdraw rechecks funding after an expired export grant is renewed", async
   assert.equal(d.sent.filter(([ins, p1]) => ins === INS.WITHDRAW && p1 === 0).length, 1);
 });
 
+test("withdraw renews a consumed newer grant and rechecks before retrying START", async () => {
+  const d = device();
+  const send = d.send.bind(d);
+  let releaseStart!: (response: Buffer) => void;
+  let startEntered!: () => void;
+  const delayedStart = new Promise<Buffer>((resolve) => { releaseStart = resolve; });
+  const entered = new Promise<void>((resolve) => { startEntered = resolve; });
+  let approved = false;
+  let approvals = 0;
+  let starts = 0;
+  d.send = async (cla, ins, p1, p2, data) => {
+    if (ins === INS.WITHDRAW && p1 === 0) {
+      starts++;
+      if (starts === 1) {
+        d.sent.push([ins, p1, data?.toString("hex") ?? ""]);
+        startEntered();
+        return delayedStart;
+      }
+      if (!approved) {
+        d.sent.push([ins, p1, data?.toString("hex") ?? ""]);
+        return sw(0x6a98);
+      }
+    }
+    const response = await send(cla, ins, p1, p2, data);
+    if (ins === INS.PUBLIC_EXPORT && p1 === 0) { approvals++; approved = true; }
+    return response;
+  };
+  let checks = 0;
+  const reader: ChainReader = {
+    async network() { return "main"; },
+    async unspentOutput() {
+      checks++;
+      return { confirmations: 1, coinbase: false, script: vaultScript(CS), amount: 100_000n };
+    },
+  };
+  const app = new PqbApp(d);
+  const withdrawal = app.withdraw(3, withdrawRequest(), CS, reader);
+  await entered;
+  await app.authorizePublicExport();
+  approved = false; // Another command consumed the newer device grant.
+  releaseStart(sw(0x6a98));
+  await withdrawal;
+  assert.equal(approvals, 3);
+  assert.equal(starts, 3);
+  assert.equal(checks, 4);
+});
+
 test("exported chain helper copies caller Buffers before any await", async () => {
   const txid = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => i));
   const script = Buffer.from(unhex("5120" + "22".repeat(32)));
