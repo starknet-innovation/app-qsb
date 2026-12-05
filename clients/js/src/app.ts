@@ -16,6 +16,7 @@ import {
 } from "./pqb.js";
 import { concat, equalBytes, parseTx, serializeOutputs, stripWitness, txidInternal, u32be, u32le, type TxOutput } from "./tx.js";
 import { sha256 } from "@noble/hashes/sha2.js";
+import { assertConfirmedUnspentFunding, type ChainReader } from "./chain.js";
 
 /** APDU class and instructions; see docs/apdu.md. */
 export const CLA = 0xe0;
@@ -176,8 +177,7 @@ export class PqbApp {
     }
   }
 
-  private async publicRead(ins: number, p1: number, data: Uint8Array = new Uint8Array()): Promise<Uint8Array> {
-    const epoch = this.publicExportEpoch;
+  private async ensurePublicExport(epoch: number): Promise<void> {
     // Probe the new command first. Only QSB 0.3.0 may fall back to its
     // pre-consent recovery reads when PUBLIC_EXPORT is unsupported.
     if (!this.publicExportApproved && !this.legacyPublicReads) {
@@ -191,6 +191,11 @@ export class PqbApp {
       }
     }
     if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before the read.");
+  }
+
+  private async publicRead(ins: number, p1: number, data: Uint8Array = new Uint8Array()): Promise<Uint8Array> {
+    const epoch = this.publicExportEpoch;
+    await this.ensurePublicExport(epoch);
     if (this.legacyPublicReads) return this.exchange(ins, p1, data);
     const generation = this.publicExportGeneration;
     try {
@@ -408,48 +413,76 @@ export class PqbApp {
    * Disclose vault `v`'s secrets for one withdrawal (the user approves on the
    * device), read them back, and verify every item against `commitments` (the
    * vault's 154, root order, as the host funded it) before returning.
+   * Requires a trusted, current mainnet `chain` reader to verify the exact
+   * confirmed and unspent funding output before sending WITHDRAW START.
    * Throws DisclosureError if the device's response doesn't verify.
    *
    * The device records the disclosure before releasing anything: keep the
    * returned `transaction` (T): a retry must request these exact bytes again.
    */
-  async withdraw(v: number, request: WithdrawRequest, commitments: Uint8Array[]): Promise<WithdrawResult> {
+  async withdraw(v: number, request: WithdrawRequest, commitments: Uint8Array[], chain: ChainReader): Promise<WithdrawResult> {
     checkVault(v);
-    checkRequest(request);
-    if (request.outputs.length < 1 || request.outputs.length > 4) throw new Error("A withdrawal has 1 to 4 outputs.");
-    const prev = stripWitness(request.prevTx);
-    const prevOut = parseTx(prev).outputs[request.vout];
-    if (!prevOut || !equalBytes(prevOut.script, vaultScript(commitments)))
+    // Nothing supplied by the caller may change while the chain request or APDUs await.
+    const pinned: WithdrawRequest = {
+      round0: Array.from(request.round0), round1: Array.from(request.round1),
+      picks: Array.from(request.picks) as [number, number, number],
+      prevTx: Uint8Array.from(request.prevTx), vout: request.vout, version: request.version,
+      sequence: request.sequence, lockTime: request.lockTime,
+      outputs: request.outputs.map(({ amount, script }) => ({ amount, script: Uint8Array.from(script) })),
+    };
+    const pinnedCommitments = commitments.map((c) => Uint8Array.from(c));
+    checkRequest(pinned);
+    if (pinned.outputs.length < 1 || pinned.outputs.length > 4) throw new Error("A withdrawal has 1 to 4 outputs.");
+    const prev = stripWitness(pinned.prevTx);
+    const prevOut = parseTx(prev).outputs[pinned.vout];
+    if (!prevOut || !equalBytes(prevOut.script, vaultScript(pinnedCommitments)))
       throw new Error("The previous transaction's output is not this vault's script.");
     const prevTxid = txidInternal(prev);
-    const transaction = withdrawalTx({ ...request, prevTxid });
+    await assertConfirmedUnspentFunding(chain, prevTxid, pinned.vout, prevOut.script, prevOut.amount);
+    const transaction = withdrawalTx({ ...pinned, prevTxid });
     const binding = sha256(transaction);
-    const digest = disclosureDigest(request, binding);
+    const digest = disclosureDigest(pinned, binding);
 
     const W = WITHDRAW_STEP;
-    await this.publicRead(
-      INS.WITHDRAW,
-      W.START,
-      concat(
+    const start = concat(
         u32be(v),
-        u32le(request.version),
+        u32le(pinned.version),
         prevTxid,
-        u32le(request.vout),
-        u32le(request.sequence),
-        u32le(request.lockTime),
-        Uint8Array.of(request.outputs.length),
-        Uint8Array.from(request.round0),
-        Uint8Array.from(request.round1),
-        Uint8Array.from(request.picks),
-      ),
-    );
+        u32le(pinned.vout),
+        u32le(pinned.sequence),
+        u32le(pinned.lockTime),
+        Uint8Array.of(pinned.outputs.length),
+        Uint8Array.from(pinned.round0),
+        Uint8Array.from(pinned.round1),
+        Uint8Array.from(pinned.picks),
+      );
+    const epoch = this.publicExportEpoch;
+    await this.ensurePublicExport(epoch);
+    // Approval may block while the funding outpoint is spent. Read a fresh
+    // chain-and-mempool snapshot immediately before the disclosure START.
+    await assertConfirmedUnspentFunding(chain, prevTxid, pinned.vout, prevOut.script, prevOut.amount);
+    if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before withdrawal.");
+    const generation = this.publicExportGeneration;
+    try {
+      await this.exchange(INS.WITHDRAW, W.START, start);
+    } catch (error) {
+      if (!(error instanceof PqbStatusError) || error.statusWord !== STATUS.PUBLIC_EXPORT_UNAUTHORIZED ||
+          this.legacyPublicReads || epoch !== this.publicExportEpoch) throw error;
+      if (this.publicExportGeneration === generation) {
+        this.publicExportApproved = false;
+        await this.authorizePublicExport();
+      }
+      await assertConfirmedUnspentFunding(chain, prevTxid, pinned.vout, prevOut.script, prevOut.amount);
+      if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before withdrawal.");
+      await this.exchange(INS.WITHDRAW, W.START, start);
+    }
     await this.stream(INS.WITHDRAW, W.PREVTX, prev);
-    await this.stream(INS.WITHDRAW, W.OUTPUTS, serializeOutputs(request.outputs));
+    await this.stream(INS.WITHDRAW, W.OUTPUTS, serializeOutputs(pinned.outputs));
     await this.exchange(INS.WITHDRAW, W.REVIEW);
     const chunks: Uint8Array[] = [];
     for (let chunk = 0; chunk <= 4; chunk++) chunks.push(await this.exchange(INS.REVEAL_READ, chunk));
     const response = parseReveal(chunks);
-    verifyDisclosure(commitments, request, transaction, response);
+    verifyDisclosure(pinnedCommitments, pinned, transaction, response);
     return { ...response, transaction, binding, digest };
   }
 

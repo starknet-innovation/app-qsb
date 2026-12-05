@@ -19,6 +19,7 @@ CHUNK = 255
 class Ins(IntEnum):
     GET_VERSION = 0x03
     GET_APP_NAME = 0x04
+    GET_CAPABILITIES = 0x05
     GET_COMMITMENTS = 0x10
     GET_VAULT = 0x11
     GET_SCRIPT = 0x12

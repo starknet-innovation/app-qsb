@@ -6,6 +6,7 @@ hold the device path to that against FakeDevice (the app's protocol over pqb's o
 with $PQB_SPECULOS set to a Speculos API URL running the app, against the real app.
 """
 import hashlib
+import io
 import json
 import os
 import time
@@ -17,6 +18,7 @@ from unittest.mock import patch
 from pqb import _research  # noqa: F401
 from pqb import bip85, grind
 from pqb.configs import get
+from pqb.chain import EsploraChain, NodeChain
 from pqb.errors import NotVerified, PqbError, PublicSeed, VaultError
 from pqb.lock import Lock
 from pqb.spend import Spend
@@ -41,6 +43,27 @@ def funding_tx(script, amount=100_000):
 
 def device(**kw):
     return PqbDevice(FakeDevice({7: SEED}, **kw))
+
+
+class Chain:
+    def __init__(self, tx, network='main', height=100, value=100_000, spent=False,
+                 missing=False):
+        self.tx = tx
+        self._network = network
+        self.height = height
+        self.value = value
+        self.spent = spent
+        self.missing = missing
+
+    def network(self):
+        return self._network
+
+    def confirmed_unspent_output(self, txid, vout, script):
+        assert (txid, vout) == (self.tx.txid_hex, 1)
+        if self.missing or self.spent or script != self.tx.vout[1].scriptPubKey:
+            return None
+        return {'txid': txid, 'vout': vout, 'value': self.value, 'script': script,
+                'confirmations': 1 if self.height > 0 else 0}
 
 
 class TestPinnedPqb(unittest.TestCase):
@@ -102,6 +125,51 @@ class TestLockFromDevice(unittest.TestCase):
         with self.assertRaises(PublicSeed):
             Lock.reproduce().assert_fundable('main')
 
+    def test_funding_rechecks_device_state_and_shows_the_vault(self):
+        dev = device()
+        held = lock_from_device(dev, 7)
+        original_vault = dev.vault
+        displays = []
+
+        def vault(v, display=False):
+            displays.append(display)
+            return dict(original_vault(v, display), status='exposed')
+
+        dev.vault = vault
+        with self.assertRaisesRegex(VaultError, 'exposed'):
+            held.assert_fundable('main')
+        self.assertEqual(displays, [True])
+
+        for status, funded in [('not-allocated', False), ('retired', False),
+                               ('no-history', False), ('allocated', True)]:
+            dev.vault = lambda v, display=False, status=status, funded=funded: dict(
+                original_vault(v, display), status=status, funded=funded)
+            with self.subTest(status=status, funded=funded), self.assertRaises(VaultError):
+                held.assert_fundable('main')
+
+    def test_funding_rejects_older_firmware_without_identity_check(self):
+        for bits in (None, 0):
+            with self.subTest(capability_bits=bits):
+                dev = device(capability_bits=bits)
+                held = lock_from_device(dev, 7)
+                before = len(dev.transport.log)
+                with self.assertRaisesRegex(
+                        VaultError, 'lacks stored vault identity checks') as error:
+                    held.assert_fundable('main')
+                self.assertIn('withdraw any funded vaults', str(error.exception))
+                self.assertIn('emergency withdrawal path', str(error.exception))
+                self.assertIn('fresh seed or BIP-39 passphrase', str(error.exception))
+                self.assertEqual(dev.transport.log[before:], [(0x05, 0)])
+
+    def test_funding_rejects_a_stale_lock_after_device_seed_changes(self):
+        dev = device()
+        held = lock_from_device(dev, 7)
+        original_vault = dev.vault
+        dev.vault = lambda v, display=False: dict(
+            original_vault(v, display), script_sha256=b'\x00' * 32)
+        with self.assertRaisesRegex(VaultError, 'different script'):
+            held.assert_fundable('main')
+
 
 class TestSolverExport(unittest.TestCase):
     def test_same_packets_from_the_devices_points(self):
@@ -131,8 +199,204 @@ class TestDisclosure(unittest.TestCase):
         if funding_tx is None:
             return Spend.assemble(lock, funding, DEST, selection=self.SEL, menu_pick=self.PICK,
                                   pin_nonce=123456789)
-        return assemble_spend(lock, funding, DEST, funding_tx, selection=self.SEL,
+        return assemble_spend(lock, funding, DEST, funding_tx, chain=Chain(ftx),
+                              selection=self.SEL,
                               menu_pick=self.PICK, pin_nonce=123456789)
+
+    def test_chain_gate_refuses_missing_wrong_or_spent_funding_before_withdraw_start(self):
+        ftx = funding_tx(Lock.build(get(), SEED).script)
+        funding = {'txid': ftx.txid_hex, 'vout': 1, 'amount': 100_000}
+        for chain in (None, Chain(ftx, network='regtest'), Chain(ftx, height=0),
+                      Chain(ftx, value=99_999), Chain(ftx, spent=True),
+                      Chain(ftx, missing=True)):
+            with self.subTest(chain=vars(chain) if chain is not None else None):
+                dev = device()
+                lock = lock_from_device(dev, 7)
+                before = len(dev.transport.log)
+                with self.assertRaises(PqbError):
+                    assemble_spend(lock, funding, DEST, ftx.serialize(), chain=chain,
+                                   selection=self.SEL, menu_pick=self.PICK, pin_nonce=123456789)
+                self.assertEqual(dev.transport.log[before:], [])
+        wrong = funding_tx(b'\x51')
+        dev = device()
+        lock = lock_from_device(dev, 7)
+        before = len(dev.transport.log)
+        with self.assertRaisesRegex(PqbError, 'vault script'):
+            assemble_spend(lock, {'txid': wrong.txid_hex, 'vout': 1, 'amount': 100_000},
+                           DEST, wrong.serialize(), chain=Chain(wrong), selection=self.SEL,
+                           menu_pick=self.PICK, pin_nonce=123456789)
+        self.assertEqual(dev.transport.log[before:], [])
+
+        coinbase = funding_tx(Lock.build(get(), SEED).script)
+        coinbase.vin = [CTxIn(COutPoint(0, 0xFFFFFFFF), b'\x01\x01', 0xFFFFFFFF)]
+        dev = device()
+        lock = lock_from_device(dev, 7)
+        before = len(dev.transport.log)
+        with self.assertRaisesRegex(PqbError, 'coinbase funding is unsupported'):
+            assemble_spend(lock, {'txid': coinbase.txid_hex, 'vout': 1, 'amount': 100_000},
+                           DEST, coinbase.serialize(), chain=Chain(coinbase),
+                           selection=self.SEL, menu_pick=self.PICK, pin_nonce=123456789)
+        self.assertEqual(dev.transport.log[before:], [])
+
+    def test_withdraw_rechecks_funding_after_export_consent(self):
+        ftx = funding_tx(Lock.build(get(), SEED).script)
+        funding = {'txid': ftx.txid_hex, 'vout': 1, 'amount': 100_000}
+        dev = device()
+        lock = lock_from_device(dev, 7)
+        dev.revoke_public_export()
+        chain = Chain(ftx)
+        checks = []
+        lookup = chain.confirmed_unspent_output
+
+        def checked(*args):
+            checks.append(args)
+            return lookup(*args)
+
+        chain.confirmed_unspent_output = checked
+        exchange = dev.transport.exchange
+
+        def after_consent(apdu):
+            response = exchange(apdu)
+            if apdu[1:3] == b'\x15\x00':
+                chain.spent = True
+            return response
+
+        dev.transport.exchange = after_consent
+        before = len(dev.transport.log)
+        with self.assertRaisesRegex(PqbError, 'confirmed, unspent'):
+            assemble_spend(lock, funding, DEST, ftx.serialize(), chain=chain,
+                           selection=self.SEL, menu_pick=self.PICK, pin_nonce=123456789)
+        self.assertEqual(len(checks), 2)
+        self.assertEqual(dev.transport.log[before:], [(0x15, 0)])
+
+    def test_withdraw_rechecks_funding_after_expired_export_renewal(self):
+        ftx = funding_tx(Lock.build(get(), SEED).script)
+        funding = {'txid': ftx.txid_hex, 'vout': 1, 'amount': 100_000}
+        dev = device()
+        lock = lock_from_device(dev, 7)
+        dev.revoke_public_export()
+        chain = Chain(ftx)
+        checks = []
+        lookup = chain.confirmed_unspent_output
+
+        def checked(*args):
+            checks.append(args)
+            return lookup(*args)
+
+        chain.confirmed_unspent_output = checked
+        exchange = dev.transport.exchange
+        approvals = [0]
+        starts = [0]
+
+        def expired_once(apdu):
+            if apdu[1:3] == b'\x40\x00' and starts[0] == 0:
+                starts[0] += 1
+                dev.transport.log.append((0x40, 0))
+                return b'\x6a\x98'
+            response = exchange(apdu)
+            if apdu[1:3] == b'\x15\x00':
+                approvals[0] += 1
+                if approvals[0] == 2:
+                    chain.spent = True
+            return response
+
+        dev.transport.exchange = expired_once
+        before = len(dev.transport.log)
+        with self.assertRaisesRegex(PqbError, 'confirmed, unspent'):
+            assemble_spend(lock, funding, DEST, ftx.serialize(), chain=chain,
+                           selection=self.SEL, menu_pick=self.PICK, pin_nonce=123456789)
+        self.assertEqual(len(checks), 3)
+        self.assertEqual(approvals[0], 2)
+        self.assertEqual(dev.transport.log[before:], [(0x15, 0), (0x40, 0), (0x15, 0)])
+
+    def test_pqb_node_and_esplora_backends_reach_the_gate(self):
+        ftx = funding_tx(Lock.build(get(), SEED).script)
+        funding = {'txid': ftx.txid_hex, 'vout': 1, 'amount': 100_000}
+        script_hash = hashlib.sha256(ftx.vout[1].scriptPubKey).hexdigest()
+
+        class RpcNode:
+            spec = 'mock:main'
+
+            def __init__(self, height=100, spent=False):
+                self.height, self.spent = height, spent
+                self.calls = []
+
+            def call(self, method, *args):
+                self.calls.append((method, args))
+                if method == 'getblockchaininfo':
+                    return {'chain': 'main'}
+                assert method == 'gettxout' and args == (ftx.txid_hex, 1, 'true')
+                if self.spent:
+                    return None
+                return {'confirmations': 1 if self.height > 0 else 0,
+                        'coinbase': False, 'value': 0.001,
+                        'scriptPubKey': {'hex': ftx.vout[1].scriptPubKey.hex()}}
+
+        def esplora(height=100, spent=False):
+            calls = []
+
+            def urlopen(req, timeout):
+                path = req.full_url
+                calls.append(path)
+                if path.endswith('/scripthash/' + script_hash + '/utxo'):
+                    result = [] if spent else [{'txid': ftx.txid_hex, 'vout': 1,
+                                                'value': 100_000,
+                                                'status': {'block_height': height}}]
+                else:
+                    raise AssertionError('unexpected Esplora request: ' + path)
+                return io.BytesIO(json.dumps(result).encode())
+
+            return EsploraChain('https://example.test/api', 'main', urlopen=urlopen), calls
+
+        for backend in ('node', 'esplora'):
+            for height, spent, allowed in ((100, False, True), (0, False, False),
+                                           (100, True, False)):
+                with self.subTest(backend=backend, height=height, spent=spent):
+                    if backend == 'node':
+                        rpc = RpcNode(height, spent)
+                        chain = NodeChain(rpc)
+                        calls = rpc.calls
+                    else:
+                        chain, calls = esplora(height, spent)
+                    dev = device()
+                    lock = lock_from_device(dev, 7)
+                    before = len(dev.transport.log)
+
+                    def run():
+                        return assemble_spend(lock, funding, DEST, ftx.serialize(),
+                                              chain=chain, selection=self.SEL,
+                                              menu_pick=self.PICK, pin_nonce=123456789)
+                    if allowed:
+                        self.assertTrue(run().raw_hex)
+                        self.assertIn((0x40, 0), dev.transport.log[before:])
+                    else:
+                        with self.assertRaises(PqbError):
+                            run()
+                        self.assertNotIn((0x40, 0), dev.transport.log[before:])
+                    if backend == 'node':
+                        self.assertEqual([method for method, _ in calls],
+                                         ['getblockchaininfo', 'gettxout']
+                                         + (['gettxout'] if allowed else []))
+                    else:
+                        self.assertEqual(len(calls), 2 if allowed else 1)
+                        self.assertIn('/scripthash/' + script_hash + '/utxo', calls[0])
+
+        for changed in ({'value': 0.00099999},
+                        {'scriptPubKey': {'hex': '51'}},
+                        {'confirmations': 0},
+                        {'coinbase': None}):
+            class BadNode(RpcNode):
+                def call(self, method, *args):
+                    result = super().call(method, *args)
+                    return dict(result, **changed) if method == 'gettxout' else result
+
+            dev = device()
+            lock = lock_from_device(dev, 7)
+            before = len(dev.transport.log)
+            with self.subTest(core_response=changed), self.assertRaises(PqbError):
+                assemble_spend(lock, funding, DEST, ftx.serialize(), chain=NodeChain(BadNode()),
+                               selection=self.SEL, menu_pick=self.PICK, pin_nonce=123456789)
+            self.assertNotIn((0x40, 0), dev.transport.log[before:])
 
     def test_same_scriptsig_as_the_seed_builds(self):
         local = Lock.build(get(), SEED)
@@ -148,6 +412,7 @@ class TestDisclosure(unittest.TestCase):
         funding = {'txid': ftx.txid_hex, 'vout': 1, 'amount': 100_000}
         with self.assertRaises(DeviceError) as e:
             assemble_spend(lock_from_device(dev, 7), funding, DEST, ftx.serialize(),
+                           chain=Chain(ftx),
                            selection=self.SEL, menu_pick=dict(self.PICK, pin=10),
                            pin_nonce=123456789)
         self.assertEqual(e.exception.sw, 0x6A90)

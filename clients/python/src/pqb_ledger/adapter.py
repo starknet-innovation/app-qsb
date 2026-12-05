@@ -103,6 +103,22 @@ class DeviceLock(Lock):
         if network != 'main':
             raise VaultError('a device-held vault is a mainnet vault; refusing to fund it on %r'
                              % network)
+        if not self.device.capabilities() & 0x01:
+            raise VaultError('this QSB app lacks stored vault identity checks; update it '
+                             'before new funding. First withdraw any funded vaults: an app '
+                             'update erases vault records and leaves only the emergency '
+                             'withdrawal path. Use a fresh seed or BIP-39 passphrase for '
+                             'new funding after the update')
+        # A script can be read for any index, including one the device never allocated or has
+        # already disclosed. Recheck at the point of funding: the state may have changed since
+        # lock_from_device built this lock, and the user must see the vault and its status.
+        info = self.device.vault(self.device_index, display=True)
+        if info['script_sha256'] != hashlib.sha256(self.script).digest():
+            raise VaultError('the device now reports a different script for this vault')
+        if info['status'] != 'allocated' or info['funded']:
+            raise VaultError('vault #%d is %s%s; refusing to fund it again'
+                             % (self.device_index, info['status'],
+                                ' and already funded' if info['funded'] else ''))
 
     def save(self, directory):
         raise VaultError('a device-held vault has no seed to save; rebuild it with '
@@ -252,10 +268,12 @@ def unsigned_tx(funding, outputs, locktime=0, version=2, sequence=0xFFFFFFFF, pi
     return tx.serialize_without_witness()
 
 
-def assemble_spend(lock, funding, outputs, funding_tx, selection=None, menu_pick=None, **kw):
+def assemble_spend(lock, funding, outputs, funding_tx, selection=None, menu_pick=None,
+                   chain=None, **kw):
     """`Spend.assemble` for a device-held lock. The device shows the destinations and fee and
     discloses after the user approves; `funding_tx` (raw, hex or bytes) is the transaction that
-    created the vault output, which the device checks against the outpoint and its own script.
+    created the vault output. `chain` is a trusted pqb NodeChain or EsploraChain; the
+    client checks that exact output is confirmed and unspent on mainnet before disclosure.
 
     `selection`, `menu_pick` and the remaining keywords (`pin_nonce`, `hash_pick`, `puzzle_keys`,
     `locktime`, `sequence`, `version`, `oracle`) are `Spend.assemble`'s."""
@@ -270,7 +288,8 @@ def assemble_spend(lock, funding, outputs, funding_tx, selection=None, menu_pick
                                          if k in kw})
     raw = bytes.fromhex(funding_tx) if isinstance(funding_tx, str) else bytes(funding_tx)
     disclosure = lock.device.withdraw(lock.device_index, t, raw, list(selection[0]),
-                                      list(selection[1]), picks)
+                                      list(selection[1]), picks, chain=chain,
+                                      expected_script=lock.script)
     res, cosign = _filled(lock, selection, picks, disclosure)
     filled = DeviceLock(lock.config, res, lock.device, lock.device_index)
 
