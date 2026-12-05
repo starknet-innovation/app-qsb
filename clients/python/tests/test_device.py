@@ -121,6 +121,50 @@ class TestLockFromDevice(unittest.TestCase):
         with self.assertRaises(PublicSeed):
             Lock.reproduce().assert_fundable('main')
 
+    def test_funding_rechecks_device_state_and_shows_the_vault(self):
+        dev = device()
+        held = lock_from_device(dev, 7)
+        original_vault = dev.vault
+        displays = []
+
+        def vault(v, display=False):
+            displays.append(display)
+            return dict(original_vault(v, display), status='exposed')
+
+        dev.vault = vault
+        with self.assertRaisesRegex(VaultError, 'exposed'):
+            held.assert_fundable('main')
+        self.assertEqual(displays, [True])
+
+        for status, funded in [('not-allocated', False), ('retired', False),
+                               ('no-history', False), ('allocated', True)]:
+            dev.vault = lambda v, display=False, status=status, funded=funded: dict(
+                original_vault(v, display), status=status, funded=funded)
+            with self.subTest(status=status, funded=funded), self.assertRaises(VaultError):
+                held.assert_fundable('main')
+
+    def test_funding_rejects_older_firmware_without_identity_check(self):
+        for bits in (None, 0):
+            with self.subTest(capability_bits=bits):
+                dev = device(capability_bits=bits)
+                held = lock_from_device(dev, 7)
+                before = len(dev.transport.log)
+                with self.assertRaisesRegex(VaultError, 'lacks stored vault identity checks') as error:
+                    held.assert_fundable('main')
+                self.assertIn('withdraw any funded vaults', str(error.exception))
+                self.assertIn('emergency withdrawal path', str(error.exception))
+                self.assertIn('fresh seed or BIP-39 passphrase', str(error.exception))
+                self.assertEqual(dev.transport.log[before:], [(0x05, 0)])
+
+    def test_funding_rejects_a_stale_lock_after_device_seed_changes(self):
+        dev = device()
+        held = lock_from_device(dev, 7)
+        original_vault = dev.vault
+        dev.vault = lambda v, display=False: dict(
+            original_vault(v, display), script_sha256=b'\x00' * 32)
+        with self.assertRaisesRegex(VaultError, 'different script'):
+            held.assert_fundable('main')
+
 
 class TestSolverExport(unittest.TestCase):
     def test_same_packets_from_the_devices_points(self):
