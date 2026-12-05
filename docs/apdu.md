@@ -219,9 +219,16 @@ when the record table is full, `0x6A95` in an unknown namespace.
 
 ## RETIRE
 
-Data: `v (4)`. The device asks for confirmation, then marks the vault retired:
-it can never disclose again, not even an exact retry. In a fresh namespace the
-record is then dropped (its index stays reserved below `next_v`), freeing room.
+Data: `v (4)`. The device first asks permission to check this index's stored
+identity and status. It refuses (`0x6A94`) if the vault has recorded funding but
+has not disclosed a withdrawal, so retirement cannot remove its only normal
+withdrawal path. For an eligible vault, the device verifies its stored root and
+script hash against the seed, then shows the fingerprint, status and a permanent
+retirement warning for final approval. Retirement may leave funds unspendable:
+the vault can never disclose again, not even an exact retry. In a fresh
+namespace the record is then dropped (its index stays reserved below `next_v`),
+freeing room. The device cannot determine whether a vault without recorded
+funding was funded outside this app, or whether an exposed withdrawal confirmed.
 
 ## SIGN_DEPOSIT
 

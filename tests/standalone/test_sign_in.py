@@ -9,7 +9,7 @@ import pytest
 pytestmark = pytest.mark.usefixtures("public_export")
 from application_client import fixtures as fx
 from application_client.bitcoin import bip322_sighash, hash160, p2wpkh_script, verify
-from application_client.flows import RETIRE, allocate, choose, refused
+from application_client.flows import RETIRE_LOOKUP, allocate, choose, refused, retire_review
 from application_client.pqb_command_sender import Errors, Ins, PqbCommandSender, Status
 from ragger.error import ExceptionRAPDU
 from ragger.navigator.navigation_scenario import NavigationScenarioData, UseCase
@@ -82,7 +82,9 @@ def test_sign_in_retired_vault(backend, device, navigator, scenario_navigator):
     client = PqbCommandSender(backend)
     allocate(backend, device, navigator, first=True)
     with client.retire(0):
-        choose(device, navigator, True, RETIRE)
+        choose(device, navigator, True, RETIRE_LOOKUP)
+        retire_review(device, navigator, True,
+                      screen_change_before_first_instruction=False)
     backend.wait_for_home_screen()
     assert client.get_vault(0).status == Status.RESERVED
     message = challenge(fx.deposit_address(0))

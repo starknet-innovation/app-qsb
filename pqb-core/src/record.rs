@@ -412,6 +412,17 @@ pub fn verify_record_derived(r: &Record, root: &[u8; 32], script_hash: &[u8; 32]
     Ok(())
 }
 
+/// A funded vault must keep its record until a withdrawal disclosure has been
+/// durably recorded. Dropping it would reserve the index and make even an
+/// emergency withdrawal impossible. An exposed vault may still be retired by
+/// the user, with the understanding that exact retries will then be refused.
+pub fn check_retire(r: &Record) -> Result<()> {
+    if r.state == State::Retired || (r.funding.is_some() && r.disclosure.is_none()) {
+        return Err(Error::VaultState);
+    }
+    Ok(())
+}
+
 /// The single checked read used by GET_VAULT before either a silent response
 /// or a display approval. Keep the identity check with the status read so a
 /// caller cannot accidentally report an allocated, fundable corrupt record.

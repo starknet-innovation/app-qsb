@@ -54,7 +54,7 @@ def choose(device, navigator, confirm: bool, texts: Tuple[str, str], compare: Co
 
 
 FIRST_USE = ("Yes, first use", "No, used before")
-RETIRE = ("Retire", "Cancel")
+RETIRE_LOOKUP = ("Continue", "Cancel")
 EXPORT = ("Export", "Cancel")
 
 
@@ -85,6 +85,17 @@ def hold_review(device, navigator, confirm: bool, compare: Compare = None, **wai
         text = "^Disclose$" if confirm else "^Reject$"
     else:
         nav, text = NavInsID.USE_CASE_REVIEW_TAP, "^Hold to disclose$"
+        validation = [NavInsID.USE_CASE_REVIEW_CONFIRM if confirm else NavInsID.USE_CASE_REVIEW_REJECT]
+    _until(navigator, nav, validation, text, compare, screen_change_after_last_instruction=False, **waits)
+
+
+def retire_review(device, navigator, confirm: bool, compare: Compare = None, **waits):
+    """Check retirement details, then finish the long-press review."""
+    if device.is_nano:
+        nav, validation = NavInsID.RIGHT_CLICK, [NavInsID.BOTH_CLICK]
+        text = "^Retire$" if confirm else "^Reject$"
+    else:
+        nav, text = NavInsID.USE_CASE_REVIEW_TAP, "^Hold to retire$"
         validation = [NavInsID.USE_CASE_REVIEW_CONFIRM if confirm else NavInsID.USE_CASE_REVIEW_REJECT]
     _until(navigator, nav, validation, text, compare, screen_change_after_last_instruction=False, **waits)
 

@@ -259,12 +259,56 @@ pub fn allocate(comm: &mut Comm, v: u32, root: &[u8; 32]) -> bool {
         .show(comm, "Reject")
 }
 
-/// Retiring vault `v`. Returns whether the user confirmed.
-pub fn retire(comm: &mut Comm, v: u32) -> bool {
-    let question = format!("Retire vault #{}?\nIt can never\ndisclose again", v);
-    NbglChoice::new()
-        .glyph(&QSB_SMALL)
-        .show(comm, &question, "", "Retire", "Cancel")
+/// Consent to look up this vault's stored identity and state for retirement.
+pub fn authorize_retire_lookup(comm: &mut Comm, v: u32) -> bool {
+    let question = format!("Review retirement\nof PQB vault #{}?", v);
+    NbglChoice::new().glyph(&QSB_SMALL).show(
+        comm,
+        &question,
+        "Check its stored identity and status",
+        "Continue",
+        "Cancel",
+    )
+}
+
+/// Final retirement approval after checking the seed-derived identity and
+/// confirming that no funded withdrawal remains undisclosed.
+pub fn retire(comm: &mut Comm, v: u32, root: &[u8; 32], status: u8) -> bool {
+    let fp = fingerprint_str(root);
+    let number = format!("#{}", v);
+    let title = format!("Retire PQB vault #{}", v);
+    let (state, _) = status_text(status);
+    let fields = [
+        Field {
+            name: "Vault",
+            value: number.as_str(),
+        },
+        Field {
+            name: "Network",
+            value: NETWORK,
+        },
+        Field {
+            name: "Fingerprint",
+            value: fp.as_str(),
+        },
+        Field {
+            name: "Status",
+            value: state,
+        },
+        Field {
+            name: "Warning",
+            value: "Permanent: funds may be unspendable; exact retries blocked",
+        },
+    ];
+    NbglGenericReview::new()
+        .add_content(intent(&title, "Permanent"))
+        .add_content(tag_values(&fields))
+        .add_content(hold(
+            "Retire permanently?\nNo withdrawal retry",
+            "Hold to retire",
+            "Retire",
+        ))
+        .show(comm, "Reject")
 }
 
 /// The deposit address of vault `v`, for the user to compare.
