@@ -173,7 +173,8 @@ fn get_vault_view_rejects_mismatched_stored_hashes() {
     );
 
     // GET_VAULT calls checked_vault_view before either its silent response or
-    // its display approval. These records decode and report allocated, yet the
+    // its display of identity and status, after the display path's initial
+    // index-only consent. These records decode and report allocated, yet the
     // common path must return StoreCorrupt (mapped by the app to 0x6A93).
     for field in ["root", "script_hash"] {
         let mut corrupt = derived;
