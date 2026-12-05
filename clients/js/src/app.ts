@@ -143,7 +143,7 @@ export class PqbApp {
   /** Ask on device to share vault addresses and records for ten minutes. */
   async authorizePublicExport(): Promise<void> {
     if (this.publicExportRevoking) await this.publicExportRevoking;
-    if (this.publicExportPending) return this.publicExportPending;
+    if (this.publicExportPending) return await this.publicExportPending;
     this.publicExportApproved = false;
     const epoch = this.publicExportEpoch;
     const pending = this.exchange(INS.PUBLIC_EXPORT, 0).then(() => {
@@ -161,7 +161,7 @@ export class PqbApp {
 
   /** Immediately close the public vault data export window. */
   async revokePublicExport(): Promise<void> {
-    if (this.publicExportRevoking) return this.publicExportRevoking;
+    if (this.publicExportRevoking) return await this.publicExportRevoking;
     this.publicExportEpoch++;
     this.publicExportApproved = false;
     const pending = this.publicExportPending;
@@ -197,18 +197,23 @@ export class PqbApp {
     const epoch = this.publicExportEpoch;
     await this.ensurePublicExport(epoch);
     if (this.legacyPublicReads) return this.exchange(ins, p1, data);
-    const generation = this.publicExportGeneration;
-    try {
-      return await this.exchange(ins, p1, data);
-    } catch (error) {
-      if (!(error instanceof PqbStatusError) || error.statusWord !== STATUS.PUBLIC_EXPORT_UNAUTHORIZED) throw error;
-      if (epoch !== this.publicExportEpoch) throw error;
-      if (this.publicExportGeneration === generation) {
-        this.publicExportApproved = false;
-        await this.authorizePublicExport();
+    let generation = this.publicExportGeneration;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.exchange(ins, p1, data);
+      } catch (error) {
+        if (!(error instanceof PqbStatusError) || error.statusWord !== STATUS.PUBLIC_EXPORT_UNAUTHORIZED) throw error;
+        if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before the read.");
+        if (attempt >= 2) throw error;
+        if (this.publicExportPending) {
+          await this.publicExportPending;
+        } else if (!this.publicExportApproved || this.publicExportGeneration === generation) {
+          this.publicExportApproved = false;
+          await this.authorizePublicExport();
+        }
+        if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before the read.");
+        generation = this.publicExportGeneration;
       }
-      if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before the read.");
-      return this.exchange(ins, p1, data);
     }
   }
 

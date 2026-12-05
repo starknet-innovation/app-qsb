@@ -355,6 +355,84 @@ test("a delayed expiry response reuses the newer approval", async () => {
   assert.equal(approvals, 2);
 });
 
+test("a delayed refusal joins an authorization already in progress", async () => {
+  let releaseRead!: (response: Buffer) => void;
+  let releaseApproval!: (response: Buffer) => void;
+  let approvalStarted!: () => void;
+  const delayedRead = new Promise<Buffer>((resolve) => { releaseRead = resolve; });
+  const delayedApproval = new Promise<Buffer>((resolve) => { releaseApproval = resolve; });
+  const started = new Promise<void>((resolve) => { approvalStarted = resolve; });
+  let reads = 0;
+  let approvals = 0;
+  const app = new PqbApp({
+    async send(_c, ins) {
+      if (ins === INS.PUBLIC_EXPORT) {
+        approvals++;
+        if (approvals === 2) { approvalStarted(); return delayedApproval; }
+        return ok();
+      }
+      if (ins === INS.GET_STATE) {
+        reads++;
+        if (reads === 2) return delayedRead;
+        if (reads === 3) return sw(0x6a98);
+        return ok(new Uint8Array(23));
+      }
+      return sw(0x6d00);
+    },
+  });
+  await app.getState();
+  const first = app.getState();
+  const second = app.getState();
+  await started;
+  releaseRead(sw(0x6a98));
+  releaseApproval(ok());
+  await Promise.all([first, second]);
+  assert.equal(approvals, 2);
+  assert.equal(reads, 5);
+});
+
+test("a delayed refusal renews after a newer grant was consumed", async () => {
+  let releaseRead!: (response: Buffer) => void;
+  const delayedRead = new Promise<Buffer>((resolve) => { releaseRead = resolve; });
+  let approved = false;
+  let reads = 0;
+  let approvals = 0;
+  const app = new PqbApp({
+    async send(_c, ins, p1) {
+      if (ins === INS.PUBLIC_EXPORT) { approved = p1 === 0; approvals++; return ok(); }
+      if (ins === INS.GET_STATE) {
+        reads++;
+        if (reads === 2) return delayedRead;
+        return approved ? ok(new Uint8Array(23)) : sw(0x6a98);
+      }
+      if (ins === INS.ALLOCATE) { approved = false; return ok(new Uint8Array(68)); }
+      return sw(0x6d00);
+    },
+  });
+  await app.getState();
+  const first = app.getState();
+  approved = false;
+  await app.getState();
+  await app.allocate();
+  releaseRead(sw(0x6a98));
+  await first;
+  assert.equal(approvals, 3);
+  assert.equal(reads, 6);
+});
+
+test("repeated export refusals stop after a bounded number of reads", async () => {
+  let reads = 0;
+  const app = new PqbApp({
+    async send(_c, ins) {
+      if (ins === INS.PUBLIC_EXPORT) return ok();
+      if (ins === INS.GET_STATE) { reads++; return sw(0x6a98); }
+      return sw(0x6d00);
+    },
+  });
+  await assert.rejects(app.getState(), (error) => error instanceof PqbStatusError && error.statusWord === 0x6a98);
+  assert.equal(reads, 3);
+});
+
 test("0.3.0 recovery reads use the legacy public protocol", async () => {
   const sent: number[] = [];
   const app = new PqbApp({
