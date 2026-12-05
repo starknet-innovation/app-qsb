@@ -18,10 +18,28 @@ this package needs GitHub access to it (your own credentials locally; in CI, a
 read-only token in the `PQB_REPO_TOKEN` secret, without which the job is
 skipped).
 
+**Vault data export.** On the first silent vault read or the start of allocation,
+deposit signing or withdrawal, `PqbDevice` requests a ten-minute approval on
+the device and requests another if the grant expires. Allocation consumes the
+grant, so a later silent read requests another approval.
+Call `dev.revoke_public_export()` to end the grant early. This approval is
+separate from solver menu point authorization.
+
 **Pinned pqb.** The adapter uses pqb internals (`Lock._res`, `Stage` fields, the
 vendored assembler's `cosig_sign`). `pyproject.toml` installs pqb at commit
 `82c7cba`, and `check_pqb()` refuses any pqb whose construction `v1` script
 differs from that commit's.
+
+**Firmware migration.** QSB 0.4.0 changes SIGN_IN response framing and adds
+PUBLIC_EXPORT consent. Withdraw every funded vault before a firmware update
+that erases the app's local records. As emergency preparation, use
+`lock_from_device(dev, v)` on 0.3.0 to rebuild needed recovery manifests; they
+do not replace withdrawal. The adapter recognizes QSB/PQB-v1 0.3.0 in
+`check_app()` or an exact-version fallback on the first direct public read and
+uses its legacy public reads for that rebuild; QSB 0.4.0 requests device
+approval. There is no PUBLIC_EXPORT command to call on 0.3.0. Withdrawal
+checks the chain before any device script read or consent prompt, then checks
+again just before disclosure starts.
 
 **Mainnet only.** The app binds every vault seed to mainnet; a `DeviceLock`
 refuses to be funded anywhere else, since a disclosure on a test network would
@@ -45,8 +63,11 @@ output is confirmed and unspent on mainnet, including its amount and script,
 before sending `WITHDRAW START`. A missing reader, reader error, spent output,
 or disagreement fails closed. The caller must trust the backend's network
 identity and current chain view; the device itself has no chain view.
-`NodeChain` uses one mempool-aware Bitcoin Core `gettxout` lookup for the known
-outpoint. `EsploraChain` uses one `/scripthash/.../utxo` response, whose UTXO
+The client checks once before prompting for export consent and again after the
+prompt, immediately before START. If that grant expires at START, it renews
+consent and checks a third time before retrying. `NodeChain` uses a mempool-aware
+Bitcoin Core `gettxout` lookup for each check of the known outpoint.
+`EsploraChain` uses a `/scripthash/.../utxo` response for each check, whose UTXO
 list must exclude outputs spent in the mempool. A custom
 reader must expose `network()` and `confirmed_unspent_output(txid, vout, script)`:
 the latter must return one current chain-and-mempool snapshot, or `None` when

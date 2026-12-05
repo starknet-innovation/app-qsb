@@ -32,6 +32,7 @@ import {
   type DisclosureResponse,
 } from "../src/index.js";
 import * as ref from "./reference.js";
+import { serializeOutputs } from "../src/tx.js";
 
 const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
 const unhex = (h: string) => new Uint8Array(Buffer.from(h, "hex"));
@@ -139,21 +140,28 @@ function device(tamper?: Tamper): ApduTransport & { sent: [number, number, strin
   let start: Buffer | undefined;
   let outputs = Buffer.alloc(0);
   let reveal: Uint8Array[] | undefined;
+  let publicExportApproved = false;
   return {
     sent,
     async send(_cla, ins, p1, _p2, data = Buffer.alloc(0)) {
       sent.push([ins, p1, data.toString("hex")]);
       switch (ins) {
+        case 0x15:
+          publicExportApproved = p1 === 0;
+          return ok();
         case 0x03:
           return ok(Buffer.from([1, 2, 3, ...Buffer.from("PQB-v1")]));
         case 0x10: {
+          if (!publicExportApproved) return sw(0x6a98);
           const [s, n] = [data[4], data[5]];
           if (n < 1 || n > 12 || s + n > 154) return sw(0x6a80);
           return ok(Buffer.concat(CS.slice(s, s + n)));
         }
         case 0x11:
+          if (p1 === 0 && !publicExportApproved) return sw(0x6a98);
           return ok(Buffer.concat([commitmentRoot(CS), scriptHash(script), Buffer.from([1, 0])]));
         case 0x12: {
+          if (!publicExportApproved) return sw(0x6a98);
           const off = data.readUInt16BE(4);
           return ok(script.subarray(off, off + 250));
         }
@@ -218,6 +226,296 @@ test("status words map to typed errors, whether or not the transport throws", as
   await assert.rejects(new PqbApp(throwing).getVersion(), (e) => e instanceof PqbStatusError && e.status === "REJECTED");
   const odd: ApduTransport = { send: async () => sw(0x6abc) };
   await assert.rejects(new PqbApp(odd).getVersion(), (e) => e instanceof PqbStatusError && e.status === "UNKNOWN");
+});
+
+test("silent vault reads request approval, renew expired approval, and can revoke it", async () => {
+  const sent: [number, number][] = [];
+  let approved = false;
+  let expireNextRead = false;
+  const app = new PqbApp({
+    async send(_c, ins, p1) {
+      sent.push([ins, p1]);
+      if (ins === 0x15) {
+        approved = p1 === 0;
+        return ok();
+      }
+      if (ins === 0x14) {
+        if (expireNextRead) {
+          approved = false;
+          expireNextRead = false;
+        }
+        if (!approved) return sw(0x6a98);
+        return ok(new Uint8Array(23));
+      }
+      if (ins === 0x11 && p1 === 1) return ok(new Uint8Array(66));
+      return sw(0x6d00);
+    },
+  });
+  await app.getVault(0, true); // Individual review needs no global grant.
+  assert.deepEqual(sent, [[0x11, 1]]);
+  await app.getState();
+  assert.deepEqual(sent.slice(-2), [[0x15, 0], [0x14, 0]]);
+  expireNextRead = true;
+  await app.getState();
+  assert.deepEqual(sent.slice(-3), [[0x14, 0], [0x15, 0], [0x14, 0]]);
+  await app.revokePublicExport();
+  assert.deepEqual(sent.at(-1), [0x15, 1]);
+  await app.getState();
+  assert.deepEqual(sent.slice(-2), [[0x15, 0], [0x14, 0]]);
+});
+
+test("allocation consumes export approval and the next silent read renews it", async () => {
+  const sent: [number, number][] = [];
+  let approved = false;
+  const app = new PqbApp({
+    async send(_c, ins, p1) {
+      sent.push([ins, p1]);
+      if (ins === 0x15) {
+        approved = p1 === 0;
+        return ok();
+      }
+      if (ins === 0x20) {
+        if (!approved) return sw(0x6a98);
+        approved = false;
+        return ok(new Uint8Array(68));
+      }
+      if (ins === 0x14) return approved ? ok(new Uint8Array(23)) : sw(0x6a98);
+      return sw(0x6d00);
+    },
+  });
+  await app.getState();
+  await app.allocate();
+  await app.getState();
+  assert.deepEqual(sent, [[0x15, 0], [0x14, 0], [0x20, 0], [0x14, 0], [0x15, 0], [0x14, 0]]);
+});
+
+test("concurrent reads share one approval and revocation cancels a pending read", async () => {
+  let release!: (response: Buffer) => void;
+  const approval = new Promise<Buffer>((resolve) => { release = resolve; });
+  const sent: [number, number][] = [];
+  const app = new PqbApp({
+    async send(_c, ins, p1) {
+      sent.push([ins, p1]);
+      if (ins === 0x15 && p1 === 0) return approval;
+      if (ins === 0x14 || ins === 0x15 && p1 === 1) return ok(new Uint8Array(ins === 0x14 ? 23 : 0));
+      return sw(0x6d00);
+    },
+  });
+  const first = app.getState();
+  const second = app.getState();
+  assert.deepEqual(sent, [[0x15, 0]]);
+  release(ok());
+  await Promise.all([first, second]);
+  assert.deepEqual(sent, [[0x15, 0], [0x14, 0], [0x14, 0]]);
+
+  let releaseSecond!: (response: Buffer) => void;
+  const pending = new Promise<Buffer>((resolve) => { releaseSecond = resolve; });
+  const sentSecond: [number, number][] = [];
+  const revoked = new PqbApp({
+    async send(_c, ins, p1) {
+      sentSecond.push([ins, p1]);
+      if (ins === 0x15 && p1 === 0) return pending;
+      if (ins === 0x15 && p1 === 1) return ok();
+      return ok(new Uint8Array(23));
+    },
+  });
+  const read = revoked.getState();
+  const revoke = revoked.revokePublicExport();
+  releaseSecond(ok());
+  await assert.rejects(read, /revoked/);
+  await revoke;
+  assert.deepEqual(sentSecond, [[0x15, 0], [0x15, 1]]);
+});
+
+test("a delayed expiry response reuses the newer approval", async () => {
+  let releaseFirst!: (response: Buffer) => void;
+  let releaseSecond!: (response: Buffer) => void;
+  const firstExpired = new Promise<Buffer>((resolve) => { releaseFirst = resolve; });
+  const secondExpired = new Promise<Buffer>((resolve) => { releaseSecond = resolve; });
+  let reads = 0;
+  let approvals = 0;
+  const app = new PqbApp({
+    async send(_c, ins) {
+      if (ins === 0x15) { approvals++; return ok(); }
+      if (ins === 0x14) {
+        reads++;
+        if (reads === 2) return firstExpired;
+        if (reads === 3) return secondExpired;
+        return ok(new Uint8Array(23));
+      }
+      return sw(0x6d00);
+    },
+  });
+  await app.getState();
+  const first = app.getState();
+  const second = app.getState();
+  releaseFirst(sw(0x6a98));
+  await first;
+  releaseSecond(sw(0x6a98));
+  await second;
+  assert.equal(approvals, 2);
+});
+
+test("a delayed refusal joins an authorization already in progress", async () => {
+  let releaseRead!: (response: Buffer) => void;
+  let releaseApproval!: (response: Buffer) => void;
+  let approvalStarted!: () => void;
+  const delayedRead = new Promise<Buffer>((resolve) => { releaseRead = resolve; });
+  const delayedApproval = new Promise<Buffer>((resolve) => { releaseApproval = resolve; });
+  const started = new Promise<void>((resolve) => { approvalStarted = resolve; });
+  let reads = 0;
+  let approvals = 0;
+  const app = new PqbApp({
+    async send(_c, ins) {
+      if (ins === INS.PUBLIC_EXPORT) {
+        approvals++;
+        if (approvals === 2) { approvalStarted(); return delayedApproval; }
+        return ok();
+      }
+      if (ins === INS.GET_STATE) {
+        reads++;
+        if (reads === 2) return delayedRead;
+        if (reads === 3) return sw(0x6a98);
+        return ok(new Uint8Array(23));
+      }
+      return sw(0x6d00);
+    },
+  });
+  await app.getState();
+  const first = app.getState();
+  const second = app.getState();
+  await started;
+  releaseRead(sw(0x6a98));
+  releaseApproval(ok());
+  await Promise.all([first, second]);
+  assert.equal(approvals, 2);
+  assert.equal(reads, 5);
+});
+
+test("a delayed refusal renews after a newer grant was consumed", async () => {
+  let releaseRead!: (response: Buffer) => void;
+  const delayedRead = new Promise<Buffer>((resolve) => { releaseRead = resolve; });
+  let approved = false;
+  let reads = 0;
+  let approvals = 0;
+  const app = new PqbApp({
+    async send(_c, ins, p1) {
+      if (ins === INS.PUBLIC_EXPORT) { approved = p1 === 0; approvals++; return ok(); }
+      if (ins === INS.GET_STATE) {
+        reads++;
+        if (reads === 2) return delayedRead;
+        return approved ? ok(new Uint8Array(23)) : sw(0x6a98);
+      }
+      if (ins === INS.ALLOCATE) { approved = false; return ok(new Uint8Array(68)); }
+      return sw(0x6d00);
+    },
+  });
+  await app.getState();
+  const first = app.getState();
+  approved = false;
+  await app.getState();
+  await app.allocate();
+  releaseRead(sw(0x6a98));
+  await first;
+  assert.equal(approvals, 3);
+  assert.equal(reads, 6);
+});
+
+test("repeated export refusals stop after a bounded number of reads", async () => {
+  let reads = 0;
+  const app = new PqbApp({
+    async send(_c, ins) {
+      if (ins === INS.PUBLIC_EXPORT) return ok();
+      if (ins === INS.GET_STATE) { reads++; return sw(0x6a98); }
+      return sw(0x6d00);
+    },
+  });
+  await assert.rejects(app.getState(), (error) => error instanceof PqbStatusError && error.statusWord === 0x6a98);
+  assert.equal(reads, 3);
+});
+
+test("0.3.0 recovery reads use the legacy public protocol", async () => {
+  const sent: number[] = [];
+  const app = new PqbApp({
+    async send(_c, ins) {
+      sent.push(ins);
+      if (ins === 0x15) return sw(0x6d00);
+      if (ins === 0x03) return ok(Buffer.from([0, 3, 0, ...Buffer.from("PQB-v1")]));
+      if (ins === 0x14) return ok(new Uint8Array(23));
+      return sw(0x6d00);
+    },
+  });
+  await app.getState();
+  await app.getState();
+  assert.deepEqual(sent, [0x15, 0x03, 0x14, 0x14]);
+});
+
+test("an unsupported export command on newer firmware does not downgrade", async () => {
+  const sent: number[] = [];
+  const app = new PqbApp({
+    async send(_c, ins) {
+      sent.push(ins);
+      if (ins === 0x03) return ok(Buffer.from([0, 4, 0, ...Buffer.from("PQB-v1")]));
+      return sw(0x6d00);
+    },
+  });
+  await assert.rejects(app.getState(), /6d00/i);
+  assert.deepEqual(sent, [0x15, 0x03]);
+});
+
+test("revocation during the legacy version probe cancels the queued read", async () => {
+  let releaseVersion!: (response: Buffer) => void;
+  const version = new Promise<Buffer>((resolve) => { releaseVersion = resolve; });
+  const sent: number[] = [];
+  const app = new PqbApp({
+    async send(_c, ins) {
+      sent.push(ins);
+      if (ins === 0x15) return sw(0x6d00);
+      if (ins === 0x03) return version;
+      return ok(new Uint8Array(23));
+    },
+  });
+  const read = app.getState();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const revoke = app.revokePublicExport();
+  releaseVersion(ok(Buffer.from([0, 3, 0, ...Buffer.from("PQB-v1")])));
+  await assert.rejects(read, /revoked/);
+  await assert.rejects(revoke, /6D00/i);
+  assert.equal(sent.includes(0x14), false);
+});
+
+test("revocation cancels a queued read after an existing grant", async () => {
+  const sent: [number, number][] = [];
+  const app = new PqbApp({
+    async send(_c, ins, p1) {
+      sent.push([ins, p1]);
+      return ok(ins === INS.GET_STATE ? new Uint8Array(23) : new Uint8Array());
+    },
+  });
+  await app.authorizePublicExport();
+  const read = app.getState();
+  await app.revokePublicExport();
+  await assert.rejects(read, /revoked/);
+  assert.deepEqual(sent, [[INS.PUBLIC_EXPORT, 0], [INS.PUBLIC_EXPORT, 1]]);
+});
+
+test("revocation stops a public read's internal busy retry", async () => {
+  const sent: [number, number][] = [];
+  let busySent!: () => void;
+  const busy = new Promise<void>((resolve) => { busySent = resolve; });
+  const app = new PqbApp({
+    async send(_c, ins, p1) {
+      sent.push([ins, p1]);
+      if (ins === INS.GET_STATE) { busySent(); return sw(0x6901); }
+      return ok();
+    },
+  });
+  await app.authorizePublicExport();
+  const read = app.getState();
+  await busy;
+  await app.revokePublicExport();
+  await assert.rejects(read, /revoked/);
+  assert.deepEqual(sent, [[INS.PUBLIC_EXPORT, 0], [INS.GET_STATE, 0], [INS.PUBLIC_EXPORT, 1]]);
 });
 
 test("a command refused during a status screen (0x6901) is resent", async () => {
@@ -300,6 +598,155 @@ test("withdraw requires exact confirmed unspent mainnet funding before any APDU"
   }
 });
 
+test("withdraw rechecks funding after export consent before START", async () => {
+  const d = device();
+  const send = d.send.bind(d);
+  let spent = false;
+  let checks = 0;
+  d.send = async (cla, ins, p1, p2, data) => {
+    const response = await send(cla, ins, p1, p2, data);
+    if (ins === INS.PUBLIC_EXPORT && p1 === 0) spent = true;
+    return response;
+  };
+  const reader: ChainReader = {
+    async network() { return "main"; },
+    async unspentOutput() {
+      checks++;
+      return spent ? null : { confirmations: 1, coinbase: false, script: vaultScript(CS), amount: 100_000n };
+    },
+  };
+  await assert.rejects(new PqbApp(d).withdraw(3, withdrawRequest(), CS, reader), /confirmed, unspent/);
+  assert.equal(checks, 2);
+  assert.deepEqual(d.sent.map(([ins, p1]) => [ins, p1]), [[INS.PUBLIC_EXPORT, 0]]);
+});
+
+test("withdraw rechecks funding after an expired export grant is renewed", async () => {
+  const d = device();
+  const send = d.send.bind(d);
+  let approvals = 0;
+  let starts = 0;
+  let spent = false;
+  d.send = async (cla, ins, p1, p2, data) => {
+    if (ins === INS.WITHDRAW && p1 === 0 && starts++ === 0) {
+      d.sent.push([ins, p1, data?.toString("hex") ?? ""]);
+      return sw(0x6a98);
+    }
+    const response = await send(cla, ins, p1, p2, data);
+    if (ins === INS.PUBLIC_EXPORT && p1 === 0 && ++approvals === 2) spent = true;
+    return response;
+  };
+  let checks = 0;
+  const reader: ChainReader = {
+    async network() { return "main"; },
+    async unspentOutput() {
+      checks++;
+      return spent ? null : { confirmations: 1, coinbase: false, script: vaultScript(CS), amount: 100_000n };
+    },
+  };
+  await assert.rejects(new PqbApp(d).withdraw(3, withdrawRequest(), CS, reader), /confirmed, unspent/);
+  assert.equal(checks, 3);
+  assert.equal(approvals, 2);
+  assert.equal(d.sent.filter(([ins, p1]) => ins === INS.WITHDRAW && p1 === 0).length, 1);
+});
+
+test("withdraw does not resend a busy START after funding can change", async () => {
+  const d = device();
+  const send = d.send.bind(d);
+  let starts = 0;
+  let spent = false;
+  d.send = async (cla, ins, p1, p2, data) => {
+    if (ins === INS.WITHDRAW && p1 === 0) {
+      starts++;
+      spent = true;
+      d.sent.push([ins, p1, data?.toString("hex") ?? ""]);
+      return sw(0x6901);
+    }
+    return send(cla, ins, p1, p2, data);
+  };
+  let checks = 0;
+  const reader: ChainReader = {
+    async network() { return "main"; },
+    async unspentOutput() {
+      checks++;
+      return spent ? null : { confirmations: 1, coinbase: false, script: vaultScript(CS), amount: 100_000n };
+    },
+  };
+  await assert.rejects(new PqbApp(d).withdraw(3, withdrawRequest(), CS, reader),
+    (error) => error instanceof PqbStatusError && error.statusWord === 0x6901);
+  assert.equal(starts, 1);
+  assert.equal(checks, 2);
+});
+
+test("withdraw cancels if export was revoked during its first chain lookup", async () => {
+  let release!: () => void;
+  let entered!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const lookup = new Promise<void>((resolve) => { entered = resolve; });
+  const reader: ChainReader = {
+    async network() { return "main"; },
+    async unspentOutput() {
+      entered();
+      await pending;
+      return { confirmations: 1, coinbase: false, script: vaultScript(CS), amount: 100_000n };
+    },
+  };
+  const d = device();
+  const app = new PqbApp(d);
+  const withdrawal = app.withdraw(3, withdrawRequest(), CS, reader);
+  await lookup;
+  await app.revokePublicExport();
+  release();
+  await assert.rejects(withdrawal, /revoked/);
+  assert.deepEqual(d.sent.map(([ins, p1]) => [ins, p1]), [[INS.PUBLIC_EXPORT, 1]]);
+});
+
+test("withdraw renews a consumed newer grant and rechecks before retrying START", async () => {
+  const d = device();
+  const send = d.send.bind(d);
+  let releaseStart!: (response: Buffer) => void;
+  let startEntered!: () => void;
+  const delayedStart = new Promise<Buffer>((resolve) => { releaseStart = resolve; });
+  const entered = new Promise<void>((resolve) => { startEntered = resolve; });
+  let approved = false;
+  let approvals = 0;
+  let starts = 0;
+  d.send = async (cla, ins, p1, p2, data) => {
+    if (ins === INS.WITHDRAW && p1 === 0) {
+      starts++;
+      if (starts === 1) {
+        d.sent.push([ins, p1, data?.toString("hex") ?? ""]);
+        startEntered();
+        return delayedStart;
+      }
+      if (!approved) {
+        d.sent.push([ins, p1, data?.toString("hex") ?? ""]);
+        return sw(0x6a98);
+      }
+    }
+    const response = await send(cla, ins, p1, p2, data);
+    if (ins === INS.PUBLIC_EXPORT && p1 === 0) { approvals++; approved = true; }
+    return response;
+  };
+  let checks = 0;
+  const reader: ChainReader = {
+    async network() { return "main"; },
+    async unspentOutput() {
+      checks++;
+      return { confirmations: 1, coinbase: false, script: vaultScript(CS), amount: 100_000n };
+    },
+  };
+  const app = new PqbApp(d);
+  const withdrawal = app.withdraw(3, withdrawRequest(), CS, reader);
+  await entered;
+  await app.authorizePublicExport();
+  approved = false; // Another command consumed the newer device grant.
+  releaseStart(sw(0x6a98));
+  await withdrawal;
+  assert.equal(approvals, 3);
+  assert.equal(starts, 3);
+  assert.equal(checks, 4);
+});
+
 test("exported chain helper copies caller Buffers before any await", async () => {
   const txid = Buffer.from(Uint8Array.from({ length: 32 }, (_, i) => i));
   const script = Buffer.from(unhex("5120" + "22".repeat(32)));
@@ -336,8 +783,9 @@ test("Bitcoin Core adapter checks node sync and mempool-aware UTXO data", async 
   });
   const d = device();
   await new PqbApp(d).withdraw(3, withdrawRequest(), CS, reader);
-  assert.deepEqual(calls.map(([method]) => method), ["getblockchaininfo", "gettxout"]);
+  assert.deepEqual(calls.map(([method]) => method), ["getblockchaininfo", "gettxout", "getblockchaininfo", "gettxout"]);
   assert.deepEqual(calls[1][1], [txidOf(withdrawRequest().prevTx), 0, true]);
+  assert.deepEqual(calls[3][1], calls[1][1]);
   const unsynced = bitcoinCoreChain(async () => ({ chain: "main", initialblockdownload: true, blocks: 100, headers: 100 }));
   const stopped = device();
   await assert.rejects(new PqbApp(stopped).withdraw(3, withdrawRequest(), CS, unsynced), /not synchronized/);
@@ -411,8 +859,7 @@ test("withdraw uses one immutable request snapshot across chain awaits and APDUs
   commitments[0][0] ^= 1;
   release();
   assert.deepEqual((await resultPromise).transaction, expected);
-  assert.equal(d.sent[0][0], INS.WITHDRAW);
-  assert.equal(d.sent[0][1], 0);
+  assert.deepEqual(d.sent.slice(0, 2).map(([ins, p1]) => [ins, p1]), [[INS.PUBLIC_EXPORT, 0], [INS.WITHDRAW, 0]]);
 });
 
 test("withdraw streams the request, reads chunks 0..4 and verifies them", async () => {
@@ -423,9 +870,9 @@ test("withdraw streams the request, reads chunks 0..4 and verifies them", async 
   assert.equal(steps.filter((x) => x === "40/1").length, Math.ceil(stripWitness(withdrawRequest().prevTx).length / 255));
   assert.deepEqual(
     steps.filter((x, i) => x !== steps[i - 1]),
-    ["40/0", "40/1", "40/2", "40/3", "41/0", "41/1", "41/2", "41/3", "41/4"],
+    ["15/0", "40/0", "40/1", "40/2", "40/3", "41/0", "41/1", "41/2", "41/3", "41/4"],
   );
-  const startData = d.sent[0][2];
+  const startData = d.sent[1][2];
   assert.equal(startData.length, 2 * 73);
   assert.equal(startData.slice(0, 8), "00000003");
   assert.equal(r.round0Preimages.length, 8);
@@ -619,18 +1066,56 @@ test("signSweep streams START, INPUT + PREVTX per input, OUTPUTS, REVIEW and one
   });
   const sigs = await app.signSweep(9, sweep, [segwit, other]);
   assert.deepEqual(sigs, [sig, sig]);
-  assert.ok(sent.every(([ins]) => ins === 0x30));
-  assert.equal(sent[0][2], "01" + "00000009" + "02000000" + "00000000" + "0201");
-  const steps = sent.map(([, p1]) => p1).filter((p, i, a) => p !== a[i - 1]);
+  assert.deepEqual(sent[0].slice(0, 2), [0x15, 0]);
+  const depositCalls = sent.filter(([ins]) => ins === 0x30);
+  assert.equal(depositCalls[0][2], "01" + "00000009" + "02000000" + "00000000" + "0201");
+  const steps = depositCalls.map(([, p1]) => p1).filter((p, i, a) => p !== a[i - 1]);
   assert.deepEqual(steps, [0, 1, 2, 1, 2, 3, 4, 5]);
-  assert.equal(sent[1][2], hex(sha256(sha256(other))) + "01000000" + "fdffffff");
-  assert.equal(sent.filter(([, p1]) => p1 === 2).map(([, , d]) => d).join("").length, 2 * (other.length + legacy.length));
+  assert.equal(depositCalls[1][2], hex(sha256(sha256(other))) + "01000000" + "fdffffff");
+  assert.equal(depositCalls.filter(([, p1]) => p1 === 2).map(([, , d]) => d).join("").length, 2 * (other.length + legacy.length));
   // A sweep has exactly one output; a missing previous transaction is caught before anything is sent.
   sent.length = 0;
   await assert.rejects(app.signSweep(9, sweep, [other]), /previous transaction/);
   assert.equal(sent.length, 0);
   await assert.rejects(app.signSweep(9, serializeTx({ ...parseTxOf(sweep), outputs: [{ amount: 1n, script: unhex("51") }, { amount: 1n, script: unhex("51") }] }), [other, legacy]), /outputs/);
   assert.equal(sent.length, 0);
+});
+
+test("signRefund pins caller buffers before export approval", async () => {
+  const deposit = unhex("0014" + "11".repeat(20));
+  const previous = Buffer.from(fundingTx(deposit, 70_000n));
+  const unsigned = Buffer.from(serializeTx({
+    version: 2,
+    inputs: [{ txid: sha256(sha256(previous)), vout: 0, scriptSig: new Uint8Array(), sequence: 0xfffffffd }],
+    outputs: [{ amount: 69_000n, script: unhex("0014" + "22".repeat(20)) }],
+    lockTime: 0,
+  }));
+  const expectedInput = hex(sha256(sha256(previous))) + "00000000fdffffff";
+  const expectedPrev = hex(previous);
+  const expectedOutputs = hex(serializeOutputs(parseTxOf(unsigned).outputs));
+  let release!: (response: Buffer) => void;
+  let entered!: () => void;
+  const approval = new Promise<Buffer>((resolve) => { release = resolve; });
+  const started = new Promise<void>((resolve) => { entered = resolve; });
+  const sent: [number, number, string][] = [];
+  const sig = ref.cosign(SEED, new Uint8Array(32).fill(1));
+  const app = new PqbApp({
+    async send(_c, ins, p1, _p2, data = Buffer.alloc(0)) {
+      sent.push([ins, p1, data.toString("hex")]);
+      if (ins === INS.PUBLIC_EXPORT) { entered(); return approval; }
+      return ok(ins === INS.SIGN_DEPOSIT && p1 === 5 ? sig : new Uint8Array());
+    },
+  });
+  const signing = app.signRefund(9, unsigned, [previous]);
+  await started;
+  unsigned.fill(0);
+  previous.fill(0);
+  release(ok());
+  await signing;
+  const depositCalls = sent.filter(([ins]) => ins === INS.SIGN_DEPOSIT);
+  assert.equal(depositCalls.find(([, p1]) => p1 === 1)?.[2], expectedInput);
+  assert.equal(depositCalls.filter(([, p1]) => p1 === 2).map(([, , data]) => data).join(""), expectedPrev);
+  assert.equal(depositCalls.filter(([, p1]) => p1 === 3).map(([, , data]) => data).join(""), expectedOutputs);
 });
 
 test("signIn streams vault, length and challenge, and builds the BIP-322 witness", async () => {
@@ -641,8 +1126,10 @@ test("signIn streams vault, length and challenge, and builds the BIP-322 witness
   const app = new PqbApp({
     async send(_c, ins, p1, _p2, data = Buffer.alloc(0)) {
       sent.push([ins, p1, data.toString("hex")]);
-      if (ins === 0x13) return ok(Buffer.concat([Buffer.from(pub), Buffer.from([address.length]), Buffer.from(address)]));
-      return ok(ins === 0x31 && sent.filter(([i]) => i === 0x31).length === 2 ? sig : new Uint8Array());
+      if (ins === 0x03) return ok(Buffer.from([0, 4, 0, ...Buffer.from("PQB-v1")]));
+      return ok(ins === 0x31 && sent.filter(([i]) => i === 0x31).length === 2
+        ? Buffer.concat([Buffer.from(pub), Buffer.from([address.length]), Buffer.from(address), Buffer.from(sig)])
+        : new Uint8Array());
     },
   });
   const message = "x".repeat(300);
@@ -652,6 +1139,7 @@ test("signIn streams vault, length and challenge, and builds the BIP-322 witness
   const witness = Buffer.from(r.bip322, "base64");
   assert.deepEqual(witness, Buffer.concat([Buffer.from([2, sig.length]), Buffer.from(sig), Buffer.from([33]), Buffer.from(pub)]));
   const signIn = sent.filter(([ins]) => ins === 0x31);
+  assert.equal(sent.some(([ins]) => ins === 0x13 || ins === 0x15), false);
   assert.deepEqual(signIn.map(([, p1]) => p1), [0x00, 0x80]);
   assert.equal(signIn[0][2].slice(0, 12), "00000005" + "012c");
   assert.equal(signIn.map(([, , d]) => d).join("").length, 2 * (6 + 300));
@@ -659,4 +1147,16 @@ test("signIn streams vault, length and challenge, and builds the BIP-322 witness
   sent.length = 0;
   await assert.rejects(app.signIn(5, "x".repeat(513)), /512/);
   assert.equal(sent.length, 0);
+});
+
+test("signIn refuses 0.3.0 before streaming changed response", async () => {
+  const sent: number[] = [];
+  const app = new PqbApp({
+    async send(_c, ins) {
+      sent.push(ins);
+      return ok(Buffer.from([0, 3, 0, ...Buffer.from("PQB-v1")]));
+    },
+  });
+  await assert.rejects(app.signIn(0, "challenge"), /0\.4\.0/);
+  assert.deepEqual(sent, [0x03]);
 });

@@ -16,6 +16,7 @@ construction version `v1` (see the README).
 | `0x12` | [GET_SCRIPT](#get_script)                       | `0x00`                               | `0x00` |
 | `0x13` | [GET_DEPOSIT_ADDRESS](#get_deposit_address)     | `0x00` silent, `0x01` show on device | `0x00` |
 | `0x14` | [GET_STATE](#get_state)                         | `0x00` summary, `0x01` one record    | `0x00` |
+| `0x15` | [PUBLIC_EXPORT](#public_export)                 | `0x00` authorize, `0x01` revoke     | `0x00` |
 | `0x20` | [ALLOCATE](#allocate)                           | `0x00`                               | `0x00` |
 | `0x21` | [RETIRE](#retire)                               | `0x00`                               | `0x00` |
 | `0x30` | [SIGN_DEPOSIT](#sign_deposit)                   | step                                 | `0x00` |
@@ -51,6 +52,12 @@ against a quantum adversary, and the review says so.
 
 Response: `major (1) || minor (1) || patch (1) || "PQB-v1"`.
 
+Version 0.4.0 adds PUBLIC_EXPORT, `0x6A98`, and a changed SIGN_IN response.
+Clients must check this version before decoding SIGN_IN. Version 0.3.0 has no
+PUBLIC_EXPORT command; its public reads can rebuild recovery manifests before
+upgrading. Withdraw every funded vault before an update that erases local app
+records: a manifest is emergency preparation, not a substitute for withdrawal.
+
 ## GET_APP_NAME
 
 Response: the ASCII app name, `QSB`.
@@ -64,15 +71,21 @@ builds return `0x6D00` and are unsafe to use for new funding.
 
 ## GET_COMMITMENTS
 
+Requires a current [PUBLIC_EXPORT](#public_export) approval (`0x6A98` otherwise).
+
 Data: `v (4) || start (1) || count (1)`, `1 ≤ count ≤ 12`, `start + count ≤ 154`.
 
 Response: `count × 20` bytes, commitments `start..start + count` in root order:
 `c[0..109]`, `m_pin[0..12]`, `m_round0[0..16]`, `m_round1[0..16]`, `q`.
 
-Read-only and allowed for any index: a result is not safe to fund unless
+Read-only and allowed for any index after approval: a result is not safe to fund unless
 [GET_VAULT](#get_vault) reports the vault allocated.
 
 ## GET_VAULT
+
+`P1 = 0x00` requires [PUBLIC_EXPORT](#public_export) approval (`0x6A98`
+otherwise). `P1 = 0x01` is available without broad approval after the
+individual device review.
 
 Data: `v (4)`.
 
@@ -93,13 +106,17 @@ Response: `R (32) || script hash (32) || status (1) || funded (1)`.
 
 `funded` is `1` when a funding output is recorded.
 If a stored record's root or script hash differs from the values derived from
-the seed, the command returns `0x6A93` before showing or returning the vault.
+the seed, the command returns `0x6A93` before showing or returning its identity
+or status. For `P1 = 0x01`, this check follows the initial device consent screen.
 
-With `P1 = 0x01` the device shows the vault number, the root's fingerprint
+With `P1 = 0x01`, the device first asks whether to inspect the requested vault
+number, before looking up its stored state. If accepted, it shows the root's fingerprint
 (first 8 bytes in four groups, e.g. `6c37 5dd4 d49e 27a6`) and its status, with
 a warning unless it is allocated and open for funding. `0x6985` if rejected.
 
 ## GET_SCRIPT
+
+Requires a current [PUBLIC_EXPORT](#public_export) approval (`0x6A98` otherwise).
 
 Data: `v (4) || offset (2)`, `offset < 4696`.
 
@@ -107,15 +124,23 @@ Response: bytes `offset..min(offset + 250, 4696)` of the vault's locking script.
 
 ## GET_DEPOSIT_ADDRESS
 
+`P1 = 0x00` requires [PUBLIC_EXPORT](#public_export) approval (`0x6A98`
+otherwise). `P1 = 0x01` uses its own device review and needs no broad grant.
+
 Data: `v (4)`.
 
 Response: `compressed public key (33) || address length (1) || address (ASCII)`,
 the P2WPKH address of the vault's deposit key `dd`.
 
 With `P1 = 0x01` the address is shown for comparison, and only for a vault that
-is allocated, never disclosed and not yet funded (`0x6A94` otherwise).
+is allocated, never disclosed and not yet funded (`0x6A94` otherwise). For
+other vault states, the device requires an individual vault review before
+returning `0x6A94`; rejecting that review returns `0x6985`.
 
 ## GET_STATE
+
+Both forms require a current [PUBLIC_EXPORT](#public_export) approval
+(`0x6A98` otherwise).
 
 `P1 = 0x00`, no data. Response:
 `wallet id (16) || namespace (1) || next_v (4) || records (1) || capacity (1)`.
@@ -143,11 +168,37 @@ learned from a withdrawal. Unused fields are zero.
 funded, `0x02` disclosure recorded, `0x04` emergency. A host builds the BIP's
 portable recovery manifest from these and from GET_SCRIPT.
 
+## PUBLIC_EXPORT
+
+No data. `P1 = 0x00` asks the user on the device whether to share **all PQB
+vault data** with the connected computer. Approval permits silent
+GET_COMMITMENTS, GET_SCRIPT, GET_STATE, GET_VAULT (`P1 = 0x00`) and
+GET_DEPOSIT_ADDRESS (`P1 = 0x00`) for approximately ten minutes, measured by
+the app's 100 ms event ticker. It also permits starting a SIGN_DEPOSIT or
+WITHDRAW session and starting ALLOCATE. The transaction validation compares
+host-supplied outputs with the vault's seed-derived address or script before
+the transaction review. It does not extend on reads. The grant is held
+only in app memory, so closing the app clears it. `P1 = 0x01` revokes the grant
+immediately, without a screen. Rejection clears an existing grant. The timer
+starts after the approval screen closes and advances when ticker events are
+handled. Entering a blocking review clears the grant before the review begins;
+ALLOCATE consumes the grant before its first-use and final reviews. Clients
+should handle `0x6A98` by requesting a fresh device approval. This grant is
+separate from MENU_POINTS authorization.
+
+Expiry, revocation, renewal, and unrelated reviews discard unfinished
+SIGN_DEPOSIT/WITHDRAW matching sessions, so subsequent PREVTX steps cannot
+continue without fresh consent. A transaction already approved by its own
+review retains that independent signing or disclosure authorization.
+
 ## ALLOCATE
 
 No data. Response: `v (4) || R (32) || script hash (32)`.
 
-Reserves the next index `v` for a new vault: `next_v`, or the first index
+Requires an active [PUBLIC_EXPORT](#public_export) approval before checking this
+seed's allocation state. The grant is cleared when allocation begins because
+the following reviews can block the expiry ticker. It then reserves the next
+index `v`: `next_v`, or the first index
 after it whose vault passes the BIP's DER screen (an index that fails is
 skipped for good; `next_v` moves past it). The host must still check that
 the returned vault's script was never paid, as the BIP requires. If this seed has no
@@ -215,6 +266,7 @@ with qsb-app. The app signs no other message.
 
 The message is 1 to 512 bytes. Intermediate chunks answer `0x9000` with no
 data; a continuation without a first chunk is `0xB001`. After the last byte the
+device first asks whether to check this vault index. If the user agrees, the
 app checks the challenge, line by line:
 
 ```text
@@ -239,9 +291,10 @@ may need a session after funding, for example to follow a withdrawal. Refused
 (`0x6A94`) only for an index a fresh namespace never handed out. Nothing is
 recorded.
 
-The device shows the origin (so the user can spot a phishing site relaying the
+The device then shows the origin (so the user can spot a phishing site relaying the
 real service's challenge), the vault number and fingerprint, the address and the
-expiry. On approval it returns `DER signature || 0x01`, by the deposit key `dd`
+expiry. On approval it returns `compressed deposit public key (33) || address
+length (1) || address (ASCII) || DER signature || 0x01`, by the deposit key `dd`
 over BIP-322's `to_sign` transaction (BIP-143 SIGHASH_ALL, amount 0, RFC 6979,
 low S). The host builds the BIP-322 "simple" signature: the witness
 `[signature, dd public key]`, serialized and base64-encoded; qsb-app verifies it
@@ -265,6 +318,10 @@ START is checked before anything else: exactly 8 round-0 and 9 round-1 table
 indices in `[0, 108]`, strictly ascending within each round, none in both;
 `p0 < 12`, `p1 < 16`, `p2 < 16`. Otherwise `0x6A80`. `T` must have 1–4
 outputs (`0xB007` otherwise).
+
+A busy status screen may return `0x6901` without processing START. Host clients
+do not resend START automatically: they must repeat their chain and mempool
+funding check before another disclosure attempt.
 
 The previous transaction must hash to the outpoint and its output `vout` must be
 vault `v`'s script (`0xB006` otherwise). Each output of `T` must be a standard
@@ -369,6 +426,7 @@ allocation and disclosure (`0x6A93`).
 | `0x6A95` | No trustworthy history for this seed: no allocation |
 | `0x6A96` | No room for another record |
 | `0x6A97` | Menu points not authorized for this vault |
+| `0x6A98` | Silent public vault data export not authorized or expired |
 | `0x6D00` | Unknown instruction |
 | `0x6E00` | Wrong CLA |
 | `0xB001` | Command out of order |

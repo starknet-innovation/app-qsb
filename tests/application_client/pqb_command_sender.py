@@ -25,6 +25,7 @@ class Ins(IntEnum):
     GET_SCRIPT = 0x12
     GET_DEPOSIT_ADDRESS = 0x13
     GET_STATE = 0x14
+    PUBLIC_EXPORT = 0x15
     ALLOCATE = 0x20
     RETIRE = 0x21
     SIGN_DEPOSIT = 0x30
@@ -78,6 +79,7 @@ class Errors(IntEnum):
     SW_CONTINUITY = 0x6A95
     SW_STORE_FULL = 0x6A96
     SW_NOT_AUTHORIZED = 0x6A97
+    SW_PUBLIC_EXPORT_UNAUTHORIZED = 0x6A98
     SW_INS_NOT_SUPPORTED = 0x6D00
     SW_CLA_NOT_SUPPORTED = 0x6E00
     SW_BAD_STATE = 0xB001
@@ -311,6 +313,14 @@ class PqbCommandSender:
         data = self.send(Ins.GET_STATE, 1, bytes([i])).data
         assert len(data) == 251
         return Record(data)
+
+    @contextmanager
+    def authorize_public_export(self) -> Generator[None, None, None]:
+        with self.send_async(Ins.PUBLIC_EXPORT, 0):
+            yield
+
+    def revoke_public_export(self) -> None:
+        self.send(Ins.PUBLIC_EXPORT, 1)
 
     # --- allocation --------------------------------------------------------
 

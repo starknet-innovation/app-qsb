@@ -26,8 +26,14 @@ pub fn get_version(command: Command<'_>) -> Result<CommandResponse<'_>, AppSW> {
     Ok(response)
 }
 
-pub fn get_commitments(command: Command<'_>) -> Result<CommandResponse<'_>, AppSW> {
+pub fn get_commitments(
+    command: Command<'_>,
+    authorized: bool,
+) -> Result<CommandResponse<'_>, AppSW> {
     let (v, start, count) = withdraw::parse_commitments(command.get_data())?;
+    if !authorized {
+        return Err(AppSW::ExportNotAuthorized);
+    }
     let vault = crypto::vault(v)?;
     let mut response = command.into_response();
     for i in start..start + count {
@@ -36,8 +42,19 @@ pub fn get_commitments(command: Command<'_>) -> Result<CommandResponse<'_>, AppS
     Ok(response)
 }
 
-pub fn get_vault(command: Command<'_>, display: bool) -> Result<CommandResponse<'_>, AppSW> {
+pub fn get_vault(
+    command: Command<'_>,
+    display: bool,
+    authorized: bool,
+) -> Result<CommandResponse<'_>, AppSW> {
     let v = index(command.get_data())?;
+    if !display && !authorized {
+        return Err(AppSW::ExportNotAuthorized);
+    }
+    let comm = command.into_comm();
+    if display && !ui::authorize_vault_lookup(comm, v) {
+        return Err(AppSW::Deny);
+    }
     let (root, script_hash) = {
         let vault = crypto::vault(v)?;
         (
@@ -47,7 +64,6 @@ pub fn get_vault(command: Command<'_>, display: bool) -> Result<CommandResponse<
     };
     let (status, funded) =
         record::checked_vault_view(&Nvm, &crypto::wallet_id()?, v, &root, &script_hash)?;
-    let comm = command.into_comm();
     if display && !ui::verify_vault(comm, v, &root, status, funded) {
         return Err(AppSW::Deny);
     }
@@ -59,7 +75,7 @@ pub fn get_vault(command: Command<'_>, display: bool) -> Result<CommandResponse<
     Ok(response)
 }
 
-pub fn get_script(command: Command<'_>) -> Result<CommandResponse<'_>, AppSW> {
+pub fn get_script(command: Command<'_>, authorized: bool) -> Result<CommandResponse<'_>, AppSW> {
     let data = command.get_data();
     if data.len() != 6 {
         return Err(AppSW::WrongDataLength);
@@ -68,6 +84,9 @@ pub fn get_script(command: Command<'_>) -> Result<CommandResponse<'_>, AppSW> {
     let offset = u16::from_be_bytes([data[4], data[5]]) as usize;
     if offset >= SCRIPT_LEN {
         return Err(AppSW::InvalidData);
+    }
+    if !authorized {
+        return Err(AppSW::ExportNotAuthorized);
     }
     let len = (SCRIPT_LEN - offset).min(250);
     let mut buf = [0u8; 250];
@@ -80,8 +99,12 @@ pub fn get_script(command: Command<'_>) -> Result<CommandResponse<'_>, AppSW> {
 pub fn get_deposit_address(
     command: Command<'_>,
     display: bool,
+    authorized: bool,
 ) -> Result<CommandResponse<'_>, AppSW> {
     let v = index(command.get_data())?;
+    if !display && !authorized {
+        return Err(AppSW::ExportNotAuthorized);
+    }
     let pubkey = {
         let vault = crypto::vault(v)?;
         let mut dd = vault.deposit_key::<DeviceHashes>();
@@ -91,10 +114,16 @@ pub fn get_deposit_address(
     };
     let script = p2wpkh(&hash160::<DeviceHashes>(&pubkey));
     let address = address::from_script::<DeviceHashes>(&script)?;
-    if display {
+    let standing = if display {
+        Some(record::standing(&Nvm, &crypto::wallet_id()?, v)?)
+    } else {
+        None
+    };
+    let comm = command.into_comm();
+    if let Some(standing) = standing {
         // Shown as a place to pay only while the vault can take its one funding.
         let open = matches!(
-            record::standing(&Nvm, &crypto::wallet_id()?, v)?,
+            &standing,
             Standing::Recorded(Record {
                 state: State::Allocated,
                 funding: None,
@@ -103,10 +132,18 @@ pub fn get_deposit_address(
             })
         );
         if !open {
+            // A status-specific refusal before a screen leaks the vault's
+            // allocation state to an untrusted host. Use the same individual
+            // vault review as GET_VAULT before returning it.
+            let root = crypto::vault(v)?.root::<DeviceHashes>();
+            let status = record::status_byte(&standing);
+            let funded = matches!(&standing, Standing::Recorded(r) if r.funding.is_some());
+            if !ui::verify_vault(comm, v, &root, status, funded) {
+                return Err(AppSW::Deny);
+            }
             return Err(AppSW::VaultState);
         }
     }
-    let comm = command.into_comm();
     if display && !ui::verify_deposit_address(comm, v, address.as_str()) {
         return Err(AppSW::Deny);
     }
@@ -118,13 +155,20 @@ pub fn get_deposit_address(
     Ok(response)
 }
 
-pub fn get_state(command: Command<'_>, record_index: bool) -> Result<CommandResponse<'_>, AppSW> {
+pub fn get_state(
+    command: Command<'_>,
+    record_index: bool,
+    authorized: bool,
+) -> Result<CommandResponse<'_>, AppSW> {
     let data = command.get_data();
-    let wallet = crypto::wallet_id()?;
     if record_index {
         let &[i] = data else {
             return Err(AppSW::WrongDataLength);
         };
+        if !authorized {
+            return Err(AppSW::ExportNotAuthorized);
+        }
+        let wallet = crypto::wallet_id()?;
         let r = record::nth(&Nvm, &wallet, i as usize)?.ok_or(AppSW::InvalidData)?;
         let slot = r.encode();
         let mut response = command.into_response();
@@ -135,6 +179,10 @@ pub fn get_state(command: Command<'_>, record_index: bool) -> Result<CommandResp
     if !data.is_empty() {
         return Err(AppSW::WrongDataLength);
     }
+    if !authorized {
+        return Err(AppSW::ExportNotAuthorized);
+    }
+    let wallet = crypto::wallet_id()?;
     let ns = record::namespace(&Nvm, &wallet)?;
     let (state, next_v) = match ns {
         None => (0, 0),
@@ -156,14 +204,29 @@ pub fn get_state(command: Command<'_>, record_index: bool) -> Result<CommandResp
     Ok(response)
 }
 
-pub fn allocate(command: Command<'_>) -> Result<CommandResponse<'_>, AppSW> {
+/// A session-scoped, time-limited approval for exporting public vault inventory.
+pub fn public_export(command: Command<'_>, revoke: bool) -> Result<CommandResponse<'_>, AppSW> {
     if !command.get_data().is_empty() {
         return Err(AppSW::WrongDataLength);
     }
+    let comm = command.into_comm();
+    if !revoke && !ui::authorize_public_export(comm) {
+        return Err(AppSW::Deny);
+    }
+    Ok(comm.begin_response())
+}
+
+pub fn allocate(command: Command<'_>, authorized: bool) -> Result<CommandResponse<'_>, AppSW> {
+    if !command.get_data().is_empty() {
+        return Err(AppSW::WrongDataLength);
+    }
+    if !authorized {
+        return Err(AppSW::ExportNotAuthorized);
+    }
+    let comm = command.into_comm();
     let wallet = crypto::wallet_id()?;
     let mut store = Nvm;
     let existing = record::namespace(&store, &wallet)?;
-    let comm = command.into_comm();
     let ns = match existing {
         Some(ns) => ns,
         None if ui::first_use(comm) => Namespace {
@@ -244,15 +307,15 @@ pub fn allocate(command: Command<'_>) -> Result<CommandResponse<'_>, AppSW> {
 
 pub fn retire(command: Command<'_>) -> Result<CommandResponse<'_>, AppSW> {
     let v = index(command.get_data())?;
+    let comm = command.into_comm();
+    if !ui::retire(comm, v) {
+        return Err(AppSW::Deny);
+    }
     let wallet = crypto::wallet_id()?;
     let mut store = Nvm;
     let (_, mut r) = record::find(&store, &wallet, v)?.ok_or(AppSW::VaultState)?;
     if r.state == State::Retired {
         return Err(AppSW::VaultState);
-    }
-    let comm = command.into_comm();
-    if !ui::retire(comm, v) {
-        return Err(AppSW::Deny);
     }
     match record::namespace(&store, &wallet)? {
         Some(ns) if ns.state == NsState::Fresh => {

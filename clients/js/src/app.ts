@@ -28,6 +28,7 @@ export const INS = {
   GET_SCRIPT: 0x12,
   GET_DEPOSIT_ADDRESS: 0x13,
   GET_STATE: 0x14,
+  PUBLIC_EXPORT: 0x15,
   ALLOCATE: 0x20,
   RETIRE: 0x21,
   SIGN_DEPOSIT: 0x30,
@@ -62,6 +63,7 @@ export const STATUS = {
   NO_HISTORY: 0x6a95,
   NO_ROOM: 0x6a96,
   MENU_POINTS_UNAUTHORIZED: 0x6a97,
+  PUBLIC_EXPORT_UNAUTHORIZED: 0x6a98,
   UNKNOWN_INS: 0x6d00,
   WRONG_CLA: 0x6e00,
   OUT_OF_ORDER: 0xb001,
@@ -130,7 +132,91 @@ const checkVault = (v: number) => {
 
 /** Thin wrapper over the QSB app's APDUs. */
 export class PqbApp {
+  private publicExportApproved = false;
+  private publicExportPending?: Promise<void>;
+  private publicExportRevoking?: Promise<void>;
+  private publicExportEpoch = 0;
+  private publicExportGeneration = 0;
+  private legacyPublicReads?: boolean;
   constructor(private readonly transport: ApduTransport) {}
+
+  /** Ask on device to share vault addresses and records for ten minutes. */
+  async authorizePublicExport(): Promise<void> {
+    if (this.publicExportRevoking) await this.publicExportRevoking;
+    if (this.publicExportPending) return await this.publicExportPending;
+    this.publicExportApproved = false;
+    const epoch = this.publicExportEpoch;
+    const pending = this.exchange(INS.PUBLIC_EXPORT, 0).then(() => {
+      if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked during approval.");
+      this.publicExportApproved = true;
+      this.publicExportGeneration++;
+    });
+    this.publicExportPending = pending;
+    try {
+      await pending;
+    } finally {
+      if (this.publicExportPending === pending) this.publicExportPending = undefined;
+    }
+  }
+
+  /** Immediately close the public vault data export window. */
+  async revokePublicExport(): Promise<void> {
+    if (this.publicExportRevoking) return await this.publicExportRevoking;
+    this.publicExportEpoch++;
+    this.publicExportApproved = false;
+    const pending = this.publicExportPending;
+    const revoking = (async () => {
+      try { await pending; } catch { /* Revoke even if the user rejected approval. */ }
+      await this.exchange(INS.PUBLIC_EXPORT, 1);
+    })();
+    this.publicExportRevoking = revoking;
+    try {
+      await revoking;
+    } finally {
+      if (this.publicExportRevoking === revoking) this.publicExportRevoking = undefined;
+    }
+  }
+
+  private async ensurePublicExport(epoch: number): Promise<void> {
+    // Probe the new command first. Only QSB 0.3.0 may fall back to its
+    // pre-consent recovery reads when PUBLIC_EXPORT is unsupported.
+    if (!this.publicExportApproved && !this.legacyPublicReads) {
+      try {
+        await this.authorizePublicExport();
+      } catch (error) {
+        if (!(error instanceof PqbStatusError) || error.statusWord !== 0x6d00) throw error;
+        const { version, profile } = await this.getVersion();
+        if (version !== "0.3.0" || profile !== "PQB-v1") throw error;
+        this.legacyPublicReads = true;
+      }
+    }
+    if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before the read.");
+  }
+
+  private async publicRead(ins: number, p1: number, data: Uint8Array = new Uint8Array()): Promise<Uint8Array> {
+    const epoch = this.publicExportEpoch;
+    await this.ensurePublicExport(epoch);
+    if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before the read.");
+    if (this.legacyPublicReads) return this.exchange(ins, p1, data, epoch);
+    let generation = this.publicExportGeneration;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.exchange(ins, p1, data, epoch);
+      } catch (error) {
+        if (!(error instanceof PqbStatusError) || error.statusWord !== STATUS.PUBLIC_EXPORT_UNAUTHORIZED) throw error;
+        if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before the read.");
+        if (attempt >= 2) throw error;
+        if (this.publicExportPending) {
+          await this.publicExportPending;
+        } else if (!this.publicExportApproved || this.publicExportGeneration === generation) {
+          this.publicExportApproved = false;
+          await this.authorizePublicExport();
+        }
+        if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before the read.");
+        generation = this.publicExportGeneration;
+      }
+    }
+  }
 
   /**
    * Send one APDU and return its data, throwing PqbStatusError unless the app
@@ -138,14 +224,17 @@ export class PqbApp {
    * a status screen is up is refused with 0x6901 without being processed, so it
    * is resent.
    */
-  async exchange(ins: number, p1: number, data: Uint8Array = new Uint8Array()): Promise<Uint8Array> {
+  async exchange(ins: number, p1: number, data: Uint8Array = new Uint8Array(), expectedEpoch?: number): Promise<Uint8Array> {
+    const withdrawStart = ins === INS.WITHDRAW && p1 === WITHDRAW_STEP.START;
     for (let attempt = 0; ; attempt++) {
+      if (expectedEpoch !== undefined && expectedEpoch !== this.publicExportEpoch)
+        throw new Error("Vault data export was revoked before the command.");
       let response: Buffer;
       try {
         response = await this.transport.send(CLA, ins, p1, 0x00, Buffer.from(data));
       } catch (error) {
         const sw = statusOf(error);
-        if (sw === SW_NOT_ACCEPTED && attempt < 20) {
+        if (sw === SW_NOT_ACCEPTED && !withdrawStart && attempt < 20) {
           await new Promise((r) => setTimeout(r, 250));
           continue;
         }
@@ -154,7 +243,7 @@ export class PqbApp {
       }
       if (response.length < 2) throw new Error("Truncated APDU response.");
       const sw = response.readUInt16BE(response.length - 2);
-      if (sw === SW_NOT_ACCEPTED && attempt < 20) {
+      if (sw === SW_NOT_ACCEPTED && !withdrawStart && attempt < 20) {
         await new Promise((r) => setTimeout(r, 250));
         continue;
       }
@@ -180,7 +269,7 @@ export class PqbApp {
     const out: Uint8Array[] = [];
     for (let start = 0; start < COMMITMENTS; start += COMMITMENT_CHUNK) {
       const count = Math.min(COMMITMENT_CHUNK, COMMITMENTS - start);
-      const r = await this.exchange(INS.GET_COMMITMENTS, 0, concat(u32be(v), Uint8Array.of(start, count)));
+      const r = await this.publicRead(INS.GET_COMMITMENTS, 0, concat(u32be(v), Uint8Array.of(start, count)));
       if (r.length !== 20 * count) throw new Error("Unexpected GET_COMMITMENTS response.");
       for (let i = 0; i < count; i++) out.push(r.slice(20 * i, 20 * i + 20));
     }
@@ -190,7 +279,7 @@ export class PqbApp {
   /** Root, script hash and status of vault `v`; with `display`, after the user has seen it on the device. */
   async getVault(v: number, display = false): Promise<VaultInfo> {
     checkVault(v);
-    const r = await this.exchange(INS.GET_VAULT, display ? 1 : 0, u32be(v));
+    const r = display ? await this.exchange(INS.GET_VAULT, 1, u32be(v)) : await this.publicRead(INS.GET_VAULT, 0, u32be(v));
     if (r.length !== 66 || r[64] >= VAULT_STATUS.length) throw new Error("Unexpected GET_VAULT response.");
     return { root: r.slice(0, 32), scriptHash: r.slice(32, 64), status: VAULT_STATUS[r[64]], funded: r[65] === 1 };
   }
@@ -200,7 +289,7 @@ export class PqbApp {
     checkVault(v);
     const parts: Uint8Array[] = [];
     for (let offset = 0; offset < SCRIPT_LEN; offset += SCRIPT_CHUNK) {
-      const r = await this.exchange(INS.GET_SCRIPT, 0, concat(u32be(v), Uint8Array.of(offset >> 8, offset & 0xff)));
+      const r = await this.publicRead(INS.GET_SCRIPT, 0, concat(u32be(v), Uint8Array.of(offset >> 8, offset & 0xff)));
       if (r.length !== Math.min(SCRIPT_CHUNK, SCRIPT_LEN - offset)) throw new Error("Unexpected GET_SCRIPT response.");
       parts.push(r);
     }
@@ -210,14 +299,14 @@ export class PqbApp {
   /** The P2WPKH deposit address of vault `v`; with `display`, shown on the device for comparison. */
   async getDepositAddress(v: number, display = false): Promise<{ publicKey: Uint8Array; address: string }> {
     checkVault(v);
-    const r = await this.exchange(INS.GET_DEPOSIT_ADDRESS, display ? 1 : 0, u32be(v));
+    const r = display ? await this.exchange(INS.GET_DEPOSIT_ADDRESS, 1, u32be(v)) : await this.publicRead(INS.GET_DEPOSIT_ADDRESS, 0, u32be(v));
     if (r.length < 34 || r.length !== 34 + r[33]) throw new Error("Unexpected GET_DEPOSIT_ADDRESS response.");
     return { publicKey: r.slice(0, 33), address: new TextDecoder().decode(r.subarray(34)) };
   }
 
   /** The seed's namespace summary. */
   async getState(): Promise<StateSummary> {
-    const r = await this.exchange(INS.GET_STATE, 0);
+    const r = await this.publicRead(INS.GET_STATE, 0);
     if (r.length !== 23) throw new Error("Unexpected GET_STATE response.");
     const view = new DataView(r.buffer, r.byteOffset, r.byteLength);
     return { walletId: r.slice(0, 16), namespace: r[16], nextV: view.getUint32(17), records: r[21], capacity: r[22] };
@@ -225,7 +314,7 @@ export class PqbApp {
 
   /** The `i`-th record of this seed. */
   async getRecord(i: number): Promise<VaultRecord> {
-    return parseRecord(await this.exchange(INS.GET_STATE, 1, Uint8Array.of(i)));
+    return parseRecord(await this.publicRead(INS.GET_STATE, 1, Uint8Array.of(i)));
   }
 
   /** All of this seed's records. */
@@ -238,7 +327,7 @@ export class PqbApp {
 
   /** Reserve the next vault index (the user approves on the device). */
   async allocate(): Promise<{ v: number; root: Uint8Array; scriptHash: Uint8Array }> {
-    const r = await this.exchange(INS.ALLOCATE, 0);
+    const r = await this.publicRead(INS.ALLOCATE, 0);
     if (r.length !== 68) throw new Error("Unexpected ALLOCATE response.");
     return { v: new DataView(r.buffer, r.byteOffset).getUint32(0), root: r.slice(4, 36), scriptHash: r.slice(36, 68) };
   }
@@ -270,12 +359,20 @@ export class PqbApp {
     checkVault(v);
     const bytes = new TextEncoder().encode(message);
     if (bytes.length < 1 || bytes.length > SIGN_IN_MAX) throw new Error(`A sign-in challenge has 1 to ${SIGN_IN_MAX} bytes.`);
-    const { publicKey, address } = await this.getDepositAddress(v);
+    const { version, profile } = await this.getVersion();
+    const [major, minor] = version.split(".").map(Number);
+    if (profile !== "PQB-v1" || major === 0 && minor < 4)
+      throw new Error("SIGN_IN requires QSB app 0.4.0 or newer with PQB-v1 profile.");
     const data = concat(u32be(v), Uint8Array.of(bytes.length >> 8, bytes.length & 0xff), bytes);
-    let signature: Uint8Array = new Uint8Array();
+    let response: Uint8Array = new Uint8Array();
     for (let i = 0; i < data.length; i += CHUNK) {
-      signature = await this.exchange(INS.SIGN_IN, i === 0 ? 0x00 : 0x80, data.subarray(i, i + CHUNK));
+      response = await this.exchange(INS.SIGN_IN, i === 0 ? 0x00 : 0x80, data.subarray(i, i + CHUNK));
     }
+    if (response.length < 35 || response[0] !== 2 && response[0] !== 3 || response.length < 34 + response[33] + 1)
+      throw new Error("Unexpected SIGN_IN response.");
+    const publicKey = response.slice(0, 33);
+    const address = new TextDecoder().decode(response.subarray(34, 34 + response[33]));
+    const signature = response.slice(34 + response[33]);
     checkSignature(signature);
     const witness = concat(Uint8Array.of(2, signature.length), signature, Uint8Array.of(publicKey.length), publicKey);
     return { address, signature, bip322: Buffer.from(witness).toString("base64") };
@@ -288,11 +385,11 @@ export class PqbApp {
    */
   private async signDeposit(kind: keyof typeof DEPOSIT_KIND, v: number, unsignedTx: Uint8Array, previousTxs: Uint8Array[]): Promise<Uint8Array[]> {
     checkVault(v);
-    const tx = parseTx(unsignedTx);
+    const tx = parseTx(Uint8Array.from(unsignedTx));
     if (tx.inputs.length < 1 || tx.inputs.length > 8) throw new Error("A deposit transaction has 1 to 8 inputs.");
     if (tx.outputs.length < 1 || tx.outputs.length > (kind === "sweep" ? 1 : 2)) throw new Error(`Too many outputs for a ${kind}.`);
     const known = previousTxs.map((raw) => {
-      const stripped = stripWitness(raw);
+      const stripped = stripWitness(Uint8Array.from(raw));
       return { stripped, txid: txidInternal(stripped) };
     });
     const prevs = tx.inputs.map((input) => {
@@ -301,7 +398,7 @@ export class PqbApp {
       return prev.stripped;
     });
     const D = DEPOSIT_STEP;
-    await this.exchange(
+    await this.publicRead(
       INS.SIGN_DEPOSIT,
       D.START,
       concat(Uint8Array.of(DEPOSIT_KIND[kind]), u32be(v), u32le(tx.version), u32le(tx.lockTime), Uint8Array.of(tx.inputs.length, tx.outputs.length)),
@@ -334,6 +431,7 @@ export class PqbApp {
    */
   async withdraw(v: number, request: WithdrawRequest, commitments: Uint8Array[], chain: ChainReader): Promise<WithdrawResult> {
     checkVault(v);
+    const epoch = this.publicExportEpoch;
     // Nothing supplied by the caller may change while the chain request or APDUs await.
     const pinned: WithdrawRequest = {
       round0: Array.from(request.round0), round1: Array.from(request.round1),
@@ -351,15 +449,13 @@ export class PqbApp {
       throw new Error("The previous transaction's output is not this vault's script.");
     const prevTxid = txidInternal(prev);
     await assertConfirmedUnspentFunding(chain, prevTxid, pinned.vout, prevOut.script, prevOut.amount);
+    if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before withdrawal.");
     const transaction = withdrawalTx({ ...pinned, prevTxid });
     const binding = sha256(transaction);
     const digest = disclosureDigest(pinned, binding);
 
     const W = WITHDRAW_STEP;
-    await this.exchange(
-      INS.WITHDRAW,
-      W.START,
-      concat(
+    const start = concat(
         u32be(v),
         u32le(pinned.version),
         prevTxid,
@@ -370,8 +466,33 @@ export class PqbApp {
         Uint8Array.from(pinned.round0),
         Uint8Array.from(pinned.round1),
         Uint8Array.from(pinned.picks),
-      ),
-    );
+      );
+    await this.ensurePublicExport(epoch);
+    // Approval may block while the funding outpoint is spent. Read a fresh
+    // chain-and-mempool snapshot immediately before the disclosure START.
+    await assertConfirmedUnspentFunding(chain, prevTxid, pinned.vout, prevOut.script, prevOut.amount);
+    if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before withdrawal.");
+    let generation = this.publicExportGeneration;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.exchange(INS.WITHDRAW, W.START, start, epoch);
+        break;
+      } catch (error) {
+        if (!(error instanceof PqbStatusError) || error.statusWord !== STATUS.PUBLIC_EXPORT_UNAUTHORIZED ||
+            this.legacyPublicReads) throw error;
+        if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before withdrawal.");
+        if (attempt >= 2) throw error;
+        if (this.publicExportPending) {
+          await this.publicExportPending;
+        } else if (!this.publicExportApproved || this.publicExportGeneration === generation) {
+          this.publicExportApproved = false;
+          await this.authorizePublicExport();
+        }
+        await assertConfirmedUnspentFunding(chain, prevTxid, pinned.vout, prevOut.script, prevOut.amount);
+        if (epoch !== this.publicExportEpoch) throw new Error("Vault data export was revoked before withdrawal.");
+        generation = this.publicExportGeneration;
+      }
+    }
     await this.stream(INS.WITHDRAW, W.PREVTX, prev);
     await this.stream(INS.WITHDRAW, W.OUTPUTS, serializeOutputs(pinned.outputs));
     await this.exchange(INS.WITHDRAW, W.REVIEW);

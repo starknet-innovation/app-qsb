@@ -9,7 +9,11 @@ import hashlib
 import io
 import json
 import os
+import time
 import unittest
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 
 from pqb import _research  # noqa: F401
 from pqb import bip85, grind
@@ -234,6 +238,114 @@ class TestDisclosure(unittest.TestCase):
                            selection=self.SEL, menu_pick=self.PICK, pin_nonce=123456789)
         self.assertEqual(dev.transport.log[before:], [])
 
+    def test_withdraw_rechecks_funding_after_export_consent(self):
+        ftx = funding_tx(Lock.build(get(), SEED).script)
+        funding = {'txid': ftx.txid_hex, 'vout': 1, 'amount': 100_000}
+        dev = device()
+        lock = lock_from_device(dev, 7)
+        dev.revoke_public_export()
+        chain = Chain(ftx)
+        checks = []
+        lookup = chain.confirmed_unspent_output
+
+        def checked(*args):
+            checks.append(args)
+            return lookup(*args)
+
+        chain.confirmed_unspent_output = checked
+        exchange = dev.transport.exchange
+
+        def after_consent(apdu):
+            response = exchange(apdu)
+            if apdu[1:3] == b'\x15\x00':
+                chain.spent = True
+            return response
+
+        dev.transport.exchange = after_consent
+        before = len(dev.transport.log)
+        with self.assertRaisesRegex(PqbError, 'confirmed, unspent'):
+            assemble_spend(lock, funding, DEST, ftx.serialize(), chain=chain,
+                           selection=self.SEL, menu_pick=self.PICK, pin_nonce=123456789)
+        self.assertEqual(len(checks), 2)
+        self.assertEqual(dev.transport.log[before:], [(0x15, 0)])
+
+    def test_withdraw_rechecks_funding_after_expired_export_renewal(self):
+        ftx = funding_tx(Lock.build(get(), SEED).script)
+        funding = {'txid': ftx.txid_hex, 'vout': 1, 'amount': 100_000}
+        dev = device()
+        lock = lock_from_device(dev, 7)
+        dev.revoke_public_export()
+        chain = Chain(ftx)
+        checks = []
+        lookup = chain.confirmed_unspent_output
+
+        def checked(*args):
+            checks.append(args)
+            return lookup(*args)
+
+        chain.confirmed_unspent_output = checked
+        exchange = dev.transport.exchange
+        approvals = [0]
+        starts = [0]
+
+        def expired_once(apdu):
+            if apdu[1:3] == b'\x40\x00' and starts[0] == 0:
+                starts[0] += 1
+                dev.transport.log.append((0x40, 0))
+                return b'\x6a\x98'
+            response = exchange(apdu)
+            if apdu[1:3] == b'\x15\x00':
+                approvals[0] += 1
+                if approvals[0] == 2:
+                    chain.spent = True
+            return response
+
+        dev.transport.exchange = expired_once
+        before = len(dev.transport.log)
+        with self.assertRaisesRegex(PqbError, 'confirmed, unspent'):
+            assemble_spend(lock, funding, DEST, ftx.serialize(), chain=chain,
+                           selection=self.SEL, menu_pick=self.PICK, pin_nonce=123456789)
+        self.assertEqual(len(checks), 3)
+        self.assertEqual(approvals[0], 2)
+        self.assertEqual(dev.transport.log[before:], [(0x15, 0), (0x40, 0), (0x15, 0)])
+
+    def test_busy_withdraw_start_is_not_resent_after_funding_changes(self):
+        ftx = funding_tx(Lock.build(get(), SEED).script)
+        funding = {'txid': ftx.txid_hex, 'vout': 1, 'amount': 100_000}
+        dev = device()
+        lock = lock_from_device(dev, 7)
+        chain = Chain(ftx)
+        exchange = dev.transport.exchange
+        starts = []
+
+        def busy_start(apdu):
+            if apdu[1:3] == b'\x40\x00':
+                starts.append(apdu)
+                dev.transport.log.append((0x40, 0))
+                chain.spent = True
+                return b'\x69\x01'
+            return exchange(apdu)
+
+        dev.transport.exchange = busy_start
+        with patch('pqb_ledger.device.time.sleep') as sleep:
+            with self.assertRaises(DeviceError) as e:
+                assemble_spend(lock, funding, DEST, ftx.serialize(), chain=chain,
+                               selection=self.SEL, menu_pick=self.PICK, pin_nonce=123456789)
+        self.assertEqual(e.exception.sw, 0x6901)
+        self.assertEqual(len(starts), 1)
+        sleep.assert_not_called()
+
+    def test_direct_withdraw_preflights_before_reading_device_script(self):
+        local = Lock.build(get(), SEED)
+        ftx = funding_tx(local.script)
+        funding = {'txid': ftx.txid_hex, 'vout': 1, 'amount': 100_000}
+        tx = adapter.unsigned_tx(funding, DEST, pin_nonce=123456789)
+        dev = device()
+        with self.assertRaisesRegex(PqbError, 'confirmed, unspent'):
+            dev.withdraw(7, tx, ftx.serialize(), self.SEL[0], self.SEL[1],
+                         [11, 0, 15], chain=Chain(ftx, spent=True))
+        self.assertEqual(dev.transport.log, [])
+
     def test_pqb_node_and_esplora_backends_reach_the_gate(self):
         ftx = funding_tx(Lock.build(get(), SEED).script)
         funding = {'txid': ftx.txid_hex, 'vout': 1, 'amount': 100_000}
@@ -300,9 +412,10 @@ class TestDisclosure(unittest.TestCase):
                         self.assertNotIn((0x40, 0), dev.transport.log[before:])
                     if backend == 'node':
                         self.assertEqual([method for method, _ in calls],
-                                         ['getblockchaininfo', 'gettxout'])
+                                         ['getblockchaininfo', 'gettxout']
+                                         + (['gettxout'] if allowed else []))
                     else:
-                        self.assertEqual(len(calls), 1)
+                        self.assertEqual(len(calls), 2 if allowed else 1)
                         self.assertIn('/scripthash/' + script_hash + '/utxo', calls[0])
 
         for changed in ({'value': 0.00099999},
@@ -397,10 +510,13 @@ class TestDisclosure(unittest.TestCase):
     def test_rejected_on_the_device(self):
         local = Lock.build(get(), SEED)
         ftx = funding_tx(local.script)
+        dev = device()
+        held = lock_from_device(dev, 7)
+        dev.transport.approve = False
         with self.assertRaises(DeviceError) as e:
-            self.assemble(lock_from_device(device(approve=False), 7), ftx,
-                          funding_tx=ftx.serialize())
+            self.assemble(held, ftx, funding_tx=ftx.serialize())
         self.assertEqual(e.exception.sw, 0x6985)
+        self.assertIn((0x40, 3), dev.transport.log)
 
     def test_pqbs_own_assembler_has_no_secrets_to_use(self):
         # Without the adapter, pqb's assembler meets an empty lock and cannot spend it.
@@ -444,10 +560,130 @@ SPECULOS_MNEMONIC = ('glory promote mansion idle axis finger extra february unco
 class TestRealApp(unittest.TestCase):
     """Read-only checks against the real app: its derivation is pqb's."""
 
+    @staticmethod
+    def approve_export():
+        """Drive the Nano Speculos choice while a client call waits for APDU approval."""
+        base = SPECULOS.rstrip('/')
+
+        def screen():
+            with urllib.request.urlopen(base + '/events?currentscreenonly=true', timeout=5) as r:
+                return [event['text'] for event in json.load(r)['events']]
+
+        def press(button):
+            req = urllib.request.Request(
+                base + '/button/' + button,
+                data=json.dumps({'action': 'press-and-release'}).encode(),
+                headers={'Content-Type': 'application/json'},
+            )
+            with urllib.request.urlopen(req, timeout=5):
+                pass
+
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if any('Share ALL PQB vault' in line for line in screen()):
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError('export approval prompt did not appear')
+        for _ in range(20):
+            if any('Share for 10 min' in line for line in screen()):
+                press('both')
+                return
+            press('right')
+            time.sleep(0.1)
+        raise AssertionError('export approval button did not appear')
+
     def test_the_apps_vaults_are_pqb_vaults(self):
-        dev = PqbDevice(SpeculosTransport(SPECULOS))
+        dev = PqbDevice(SpeculosTransport(SPECULOS, timeout=30))
         root = bip85.root_from_text(SPECULOS_MNEMONIC, passphrase='')
         for v in (0, 5):
             entropy, _, _ = bip85.child(root, v)
             seed = bip85.vault_seed(entropy, 'PQB', True, 'main', version='v1')
-            self.assertEqual(lock_from_device(dev, v).script, Lock.build(get(), seed).script)
+            if v == 0:
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    result = pool.submit(lock_from_device, dev, v)
+                    self.approve_export()
+                    lock = result.result(timeout=30)
+            else:
+                lock = lock_from_device(dev, v)
+            self.assertEqual(lock.script, Lock.build(get(), seed).script)
+
+
+class TestPublicExport(unittest.TestCase):
+    def test_rejected_renewal_clears_fake_grant(self):
+        dev = device()
+        dev.authorize_public_export()
+        self.assertTrue(dev.transport.public_export_approved)
+        dev.transport.approve = False
+        with self.assertRaises(DeviceError) as e:
+            dev.authorize_public_export()
+        self.assertEqual(e.exception.sw, 0x6985)
+        self.assertFalse(dev.transport.public_export_approved)
+
+    def test_legacy_recovery_reads_do_not_request_unsupported_export(self):
+        dev = device()
+        dev.transport.version = (0, 3, 0)
+        recovered = lock_from_device(dev, 7)
+        self.assertEqual(recovered.script, Lock.build(get(), SEED).script)
+        self.assertNotIn((0x15, 0), dev.transport.log)
+
+    def test_direct_legacy_reads_and_withdraw_validate_before_fallback(self):
+        local = Lock.build(get(), SEED)
+        ftx = funding_tx(local.script)
+        funding = {'txid': ftx.txid_hex, 'vout': 1, 'amount': 100_000}
+        tx = adapter.unsigned_tx(funding, DEST, pin_nonce=123456789)
+        dev = device()
+        dev.transport.version = (0, 3, 0)
+        self.assertEqual(dev.vault(7)['status'], 'allocated')
+        self.assertEqual(dev.transport.log[:4], [(0x15, 0), (0x04, 0),
+                                                 (0x03, 0), (0x11, 0)])
+        direct = device()
+        direct.transport.version = (0, 3, 0)
+        direct.withdraw(7, tx, ftx.serialize(), TestDisclosure.SEL[0],
+                        TestDisclosure.SEL[1], [11, 0, 15], chain=Chain(ftx),
+                        expected_script=local.script)
+        self.assertEqual(direct.transport.log[:4], [(0x15, 0), (0x04, 0),
+                                                    (0x03, 0), (0x40, 0)])
+        self.assertEqual(direct.transport.log.count((0x15, 0)), 1)
+
+    def test_follow_up_read_retries_status_screen_refusals_with_a_bound(self):
+        dev = device(status_refusals_after_export=2)
+        with patch('pqb_ledger.device.time.sleep') as sleep:
+            self.assertEqual(dev.vault(7)['status'], 'allocated')
+        self.assertEqual(dev.transport.log[-4:], [(0x15, 0), (0x11, 0),
+                                                  (0x11, 0), (0x11, 0)])
+        self.assertEqual(sleep.call_count, 2)
+
+        # A renewal after device expiry encounters the same status screen.
+        dev.transport.public_export_approved = False
+        with patch('pqb_ledger.device.time.sleep') as sleep:
+            self.assertEqual(dev.vault(7)['status'], 'allocated')
+        self.assertEqual(dev.transport.log[-5:], [(0x11, 0), (0x15, 0), (0x11, 0),
+                                                  (0x11, 0), (0x11, 0)])
+        self.assertEqual(sleep.call_count, 2)
+
+        stuck = device(status_refusals_after_export=21)
+        with patch('pqb_ledger.device.time.sleep') as sleep:
+            with self.assertRaises(DeviceError) as e:
+                stuck.state()
+        self.assertEqual(e.exception.sw, 0x6901)
+        self.assertEqual(stuck.transport.log, [(0x15, 0)] + [(0x14, 0)] * 21)
+        self.assertEqual(sleep.call_count, 20)
+
+    def test_reads_require_approval_and_client_renews_after_expiry(self):
+        dev = device()
+        with self.assertRaises(DeviceError) as e:
+            dev._send(0x11, 0, (7).to_bytes(4, 'big'))
+        self.assertEqual(e.exception.sw, 0x6A98)
+        dev.vault(7, display=True)
+        self.assertEqual(dev.transport.log[-1], (0x11, 1))
+        dev.vault(7)
+        self.assertEqual(dev.transport.log[-2:], [(0x15, 0), (0x11, 0)])
+        dev.transport.public_export_approved = False  # Simulate the device timer expiring.
+        dev.vault(7)
+        self.assertEqual(dev.transport.log[-3:], [(0x11, 0), (0x15, 0), (0x11, 0)])
+        dev.revoke_public_export()
+        self.assertFalse(dev.transport.public_export_approved)
+        with self.assertRaises(DeviceError) as e:
+            dev._send(0x11, 0, (7).to_bytes(4, 'big'))
+        self.assertEqual(e.exception.sw, 0x6A98)

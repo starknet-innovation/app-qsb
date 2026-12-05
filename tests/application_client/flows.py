@@ -101,10 +101,12 @@ def allocate(backend, device, navigator, first: bool = False, compare: Compare =
     client = PqbCommandSender(backend)
     with client.allocate():
         if first:
-            choose(device, navigator, True, FIRST_USE, sub(compare, "1_first_use"))
-            backend.wait_for_text_on_screen("Create PQB")
+            backend.wait_for_text_on_screen("First PQB")
+            choose(device, navigator, True, FIRST_USE, sub(compare, "1_first_use"),
+                   screen_change_before_first_instruction=False)
+        backend.wait_for_text_on_screen("Create PQB")
         generic_review(device, navigator, "Create", True, sub(compare, "2_create") if first else compare,
-                       screen_change_before_first_instruction=not first)
+                       screen_change_before_first_instruction=False)
     backend.wait_for_home_screen()
     return client.unpack_allocation(client.get_async_response().data)
 

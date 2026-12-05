@@ -117,6 +117,18 @@ fn status_text(status: u8) -> (&'static str, Option<&'static str>) {
 
 /// "PQB vault #v", the network, the root's fingerprint and the vault's status,
 /// for the user to compare with their records. Returns whether they confirmed.
+pub fn authorize_vault_lookup(comm: &mut Comm, v: u32) -> bool {
+    let question = format!("Check PQB vault #{}\non this device?", v);
+    NbglChoice::new().glyph(&QSB_SMALL).show(
+        comm,
+        &question,
+        "Check its stored identity and status",
+        "Continue",
+        "Cancel",
+    )
+}
+
+/// Show the checked identity and status for comparison with the user's records.
 pub fn verify_vault(comm: &mut Comm, v: u32, root: &[u8; 32], status: u8, funded: bool) -> bool {
     let fp = fingerprint_str(root);
     let number = format!("#{}", v);
@@ -172,6 +184,30 @@ pub fn first_use(comm: &mut Comm) -> bool {
         "Answer no if it ever held PQB vaults, on any device or app install",
         "Yes, first use",
         "No, used before",
+    )
+}
+
+/// Consent to export all vault inventory to the connected host for ten minutes.
+pub fn authorize_public_export(comm: &mut Comm) -> bool {
+    NbglChoice::new().glyph(&QSB_SMALL).show(
+        comm,
+        "Share ALL PQB vault\ndata with computer?",
+        "All vault addresses, scripts and records may be read for 10 minutes",
+        "Share for 10 min",
+        "Reject",
+    )
+}
+
+/// Consent to check a sign-in challenge against one vault index. This happens
+/// before any seed-derived address or allocation-state comparison.
+pub fn authorize_sign_in(comm: &mut Comm, v: u32) -> bool {
+    let question = format!("Use PQB vault #{}\nfor sign-in?", v);
+    NbglChoice::new().glyph(&QSB_SMALL).show(
+        comm,
+        &question,
+        "Check this vault's sign-in challenge on the device",
+        "Continue",
+        "Cancel",
     )
 }
 

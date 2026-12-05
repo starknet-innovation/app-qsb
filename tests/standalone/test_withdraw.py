@@ -8,6 +8,8 @@ over the legacy SIGHASH_ALL digest of the withdrawal, with the vault script.
 import dataclasses
 
 import pytest
+
+pytestmark = pytest.mark.usefixtures("public_export")
 from application_client import fixtures as fx
 from application_client.bitcoin import TxOut
 from application_client.flows import (
@@ -228,6 +230,9 @@ def test_approval_expires_after_60_seconds(backend, device, navigator):
     with client.withdraw_review():
         hold_review(device, navigator, True)
     backend.wait_for_text_on_screen("Disclosing secrets")
+    # The withdrawal review independently authorized these chunks; ending
+    # the broad inventory grant must not revoke this separate approval.
+    client.revoke_public_export()
     # Drive the 100 ms ticker by hand. A few real ticks pass before the pause.
     backend.pause_ticker()
     try:

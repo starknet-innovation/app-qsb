@@ -44,6 +44,7 @@ pub enum AppSW {
     Continuity = 0x6A95,
     StoreFull = 0x6A96,
     NotAuthorized = 0x6A97,
+    ExportNotAuthorized = 0x6A98,
     InsNotSupported = 0x6D00,
     ClaNotSupported = 0x6E00,
     CommError = 0x6F00,
@@ -108,6 +109,7 @@ pub enum Instruction {
     GetScript,
     GetDepositAddress { display: bool },
     GetState { record: bool },
+    PublicExport { revoke: bool },
     Allocate,
     Retire,
     SignDeposit(deposit::Step),
@@ -131,6 +133,7 @@ impl TryFrom<ApduHeader> for Instruction {
             (0x12, 0, 0) => Ok(Instruction::GetScript),
             (0x13, 0 | 1, 0) => Ok(Instruction::GetDepositAddress { display: h.p1 == 1 }),
             (0x14, 0 | 1, 0) => Ok(Instruction::GetState { record: h.p1 == 1 }),
+            (0x15, 0 | 1, 0) => Ok(Instruction::PublicExport { revoke: h.p1 == 1 }),
             (0x20, 0, 0) => Ok(Instruction::Allocate),
             (0x21, 0, 0) => Ok(Instruction::Retire),
             (0x30, p1, 0) => deposit::Step::from_p1(p1)
@@ -142,7 +145,7 @@ impl TryFrom<ApduHeader> for Instruction {
                 .ok_or(AppSW::WrongP1P2),
             (0x41, 0..=4, 0) => Ok(Instruction::RevealRead { chunk: h.p1 }),
             (0x42, 0..=2, 0) => Ok(Instruction::MenuPoints { op: h.p1 }),
-            (0x03..=0x05 | 0x10..=0x14 | 0x20 | 0x21 | 0x30 | 0x31 | 0x40..=0x42, _, _) => {
+            (0x03..=0x05 | 0x10..=0x15 | 0x20 | 0x21 | 0x30 | 0x31 | 0x40..=0x42, _, _) => {
                 Err(AppSW::WrongP1P2)
             }
             _ => Err(AppSW::InsNotSupported),
@@ -184,7 +187,26 @@ struct App {
     approved: Option<Approved>,
     /// The vault whose menu points the user agreed to export.
     menu_points: Option<u32>,
+    /// Approval to export the vault directory and derived addresses to the host.
+    /// Ticks are 100 ms; the grant expires ten minutes after approval.
+    public_export_ticks: u16,
 }
+
+impl App {
+    /// An unfinished transaction can still compare host data with a derived
+    /// address or script. Drop it when its export consent ends. A transaction
+    /// already approved on the device has its own authorization to finish.
+    fn clear_public_export(&mut self) {
+        self.public_export_ticks = 0;
+        if matches!(&self.session, Session::Deposit(s) if !s.is_approved())
+            || matches!(&self.session, Session::Withdraw(_))
+        {
+            self.session = Session::Idle;
+        }
+    }
+}
+
+const PUBLIC_EXPORT_TICKS: u16 = 6000;
 
 #[no_mangle]
 extern "C" fn sample_main(_arg0: u32) {
@@ -202,6 +224,7 @@ extern "C" fn sample_main(_arg0: u32) {
         session: Session::Idle,
         approved: None,
         menu_points: None,
+        public_export_ticks: 0,
     };
 
     loop {
@@ -209,6 +232,12 @@ extern "C" fn sample_main(_arg0: u32) {
             Event::Command(command) => command,
             // Every 100 ms while no screen blocks: the approval runs out.
             Event::Ticker => {
+                if app.public_export_ticks > 0 {
+                    app.public_export_ticks -= 1;
+                    if app.public_export_ticks == 0 {
+                        app.clear_public_export();
+                    }
+                }
                 if let Some(approved) = app.approved.as_mut() {
                     approved.ticks_left = approved.ticks_left.saturating_sub(1);
                     if approved.ticks_left == 0 {
@@ -233,16 +262,52 @@ extern "C" fn sample_main(_arg0: u32) {
         // to be collected. Any other command means the host gave up on it.
         let collecting = matches!(&app.session, Session::Deposit(s) if s.is_approved());
         let sign = matches!(ins, Instruction::SignDeposit(deposit::Step::Sign));
-        if collecting && !sign {
+        let revoke = matches!(ins, Instruction::PublicExport { revoke: true });
+        if collecting && !sign && !revoke {
             app.session = Session::Idle;
             screen.home();
         }
         // Likewise an approved disclosure, behind its spinner, ends with any
         // command but REVEAL_READ (and the session state is never resumed).
         let reading = matches!(ins, Instruction::RevealRead { .. });
-        if app.approved.is_some() && !reading {
+        if app.approved.is_some() && !reading && !revoke {
             app.approved = None;
             screen.home();
+        }
+
+        // NBGL reviews block the outer event loop (and its expiry ticker).
+        // Never carry an export grant across a review the host can leave open.
+        let blocking_review = matches!(
+            ins,
+            Instruction::GetVault { display: true }
+                | Instruction::GetDepositAddress { display: true }
+                | Instruction::Retire
+                | Instruction::SignIn { .. }
+                | Instruction::SignDeposit(deposit::Step::Review)
+                | Instruction::Withdraw(withdraw::Step::Review)
+                | Instruction::MenuPoints { op: 0 }
+        );
+        if blocking_review {
+            // The matching transaction's own final review is the transition
+            // to individual device approval. Other reviews end its session.
+            let own_transaction_review = matches!(
+                (&app.session, ins),
+                (
+                    Session::Deposit(_),
+                    Instruction::SignDeposit(deposit::Step::Review)
+                ) | (
+                    Session::Withdraw(_),
+                    Instruction::Withdraw(withdraw::Step::Review)
+                )
+            );
+            if own_transaction_review {
+                app.public_export_ticks = 0;
+            } else {
+                app.clear_public_export();
+            }
+        }
+        if matches!(ins, Instruction::PublicExport { .. }) {
+            app.clear_public_export();
         }
 
         let outcome = match handle(command, ins, &mut app) {
@@ -275,18 +340,39 @@ extern "C" fn sample_main(_arg0: u32) {
                 }
                 screen.home();
             }
+            Instruction::GetVault { display: true } if outcome.is_err() => screen.home(),
+            Instruction::GetDepositAddress { display: true } if outcome.is_err() => screen.home(),
             Instruction::Allocate if reviewed => {
                 ui::message(comm, if ok { "Vault created" } else { "Rejected" }, ok);
                 screen.home();
             }
             Instruction::Allocate if outcome == Err(AppSW::Continuity) => screen.home(),
+            Instruction::Allocate if outcome.is_err() => screen.home(),
             Instruction::Retire if reviewed => {
                 ui::message(comm, if ok { "Vault retired" } else { "Cancelled" }, ok);
                 screen.home();
             }
+            Instruction::Retire if outcome.is_err() => screen.home(),
             Instruction::MenuPoints { op: 0 } if reviewed => {
                 ui::message(comm, if ok { "Export approved" } else { "Cancelled" }, ok);
                 screen.home();
+            }
+            Instruction::PublicExport { revoke: false } if reviewed => {
+                ui::message(
+                    comm,
+                    if ok {
+                        "Vault data export approved"
+                    } else {
+                        "Cancelled"
+                    },
+                    ok,
+                );
+                screen.home();
+                // Start the ten-minute clock only after all blocking review
+                // screens are complete.
+                if ok {
+                    app.public_export_ticks = PUBLIC_EXPORT_TICKS;
+                }
             }
             Instruction::SignDeposit(deposit::Step::Review) if ok => screen.signing(),
             Instruction::SignDeposit(deposit::Step::Review) if reviewed => {
@@ -304,6 +390,7 @@ extern "C" fn sample_main(_arg0: u32) {
                 ui::status(comm, StatusType::Message, ok);
                 screen.home();
             }
+            Instruction::SignIn { .. } if outcome.is_err() => screen.home(),
             // Approved: the host reads the secrets behind a spinner.
             Instruction::Withdraw(withdraw::Step::Review) if ok => screen.disclosing(),
             Instruction::Withdraw(withdraw::Step::Review) if reviewed => {
@@ -348,18 +435,35 @@ fn handle<'a>(
             response.append(&[0x01])?;
             Ok(response)
         }
-        Instruction::GetCommitments => vault::get_commitments(command),
-        Instruction::GetVault { display } => vault::get_vault(command, display),
-        Instruction::GetScript => vault::get_script(command),
-        Instruction::GetDepositAddress { display } => vault::get_deposit_address(command, display),
-        Instruction::GetState { record } => vault::get_state(command, record),
-        Instruction::Allocate => vault::allocate(command),
-        Instruction::Retire => vault::retire(command),
-        Instruction::SignDeposit(step) => deposit::handle(command, step, &mut app.session),
-        Instruction::SignIn { first } => sign_in::handle(command, first, &mut app.session),
-        Instruction::Withdraw(step) => {
-            withdraw::handle(command, step, &mut app.session, &mut app.approved)
+        Instruction::GetCommitments => vault::get_commitments(command, app.public_export_ticks > 0),
+        Instruction::GetVault { display } => {
+            vault::get_vault(command, display, app.public_export_ticks > 0)
         }
+        Instruction::GetScript => vault::get_script(command, app.public_export_ticks > 0),
+        Instruction::GetDepositAddress { display } => {
+            vault::get_deposit_address(command, display, app.public_export_ticks > 0)
+        }
+        Instruction::GetState { record } => {
+            vault::get_state(command, record, app.public_export_ticks > 0)
+        }
+        Instruction::PublicExport { revoke } => vault::public_export(command, revoke),
+        Instruction::Allocate => {
+            let authorized = app.public_export_ticks > 0;
+            app.clear_public_export();
+            vault::allocate(command, authorized)
+        }
+        Instruction::Retire => vault::retire(command),
+        Instruction::SignDeposit(step) => {
+            deposit::handle(command, step, &mut app.session, app.public_export_ticks > 0)
+        }
+        Instruction::SignIn { first } => sign_in::handle(command, first, &mut app.session),
+        Instruction::Withdraw(step) => withdraw::handle(
+            command,
+            step,
+            &mut app.session,
+            &mut app.approved,
+            app.public_export_ticks > 0,
+        ),
         Instruction::RevealRead { chunk } => {
             withdraw::reveal_read(command, chunk, &mut app.approved)
         }

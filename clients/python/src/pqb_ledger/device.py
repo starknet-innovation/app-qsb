@@ -20,6 +20,7 @@ a real device over USB, through the optional `ledgercomm` package.
 import hashlib
 import json
 import struct
+import time
 import urllib.request
 from decimal import Decimal, InvalidOperation
 
@@ -35,6 +36,7 @@ CHUNK = 255
 
 INS_VERSION, INS_NAME, INS_CAPABILITIES = 0x03, 0x04, 0x05
 INS_COMMITMENTS, INS_VAULT, INS_SCRIPT, INS_DEPOSIT, INS_STATE = 0x10, 0x11, 0x12, 0x13, 0x14
+INS_PUBLIC_EXPORT = 0x15
 INS_ALLOCATE, INS_RETIRE = 0x20, 0x21
 INS_SIGN_DEPOSIT, INS_WITHDRAW, INS_REVEAL_READ, INS_MENU_POINTS = 0x30, 0x40, 0x41, 0x42
 
@@ -47,6 +49,7 @@ STATUS = {
     0x6A95: 'no trustworthy history for this seed on the device',
     0x6A96: 'no room for another record on the device',
     0x6A97: 'menu points not authorized for this vault',
+    0x6A98: 'public vault data export not authorized',
     0x6D00: 'unknown instruction (is the QSB app open?)', 0x6E00: 'wrong CLA',
     0xB001: 'command out of order', 0xB003: 'transaction could not be parsed',
     0xB004: 'previous transaction does not match the outpoint',
@@ -234,7 +237,7 @@ def verify_funding_on_chain(chain, prev_tx, txid, vout, expected_script):
         pos += n
         if i == vout:
             break
-    if script != expected_script:
+    if expected_script is not None and script != expected_script:
         raise PqbError('the funding output does not pay this vault script')
     if chain.network() != 'main':
         raise PqbError('withdrawal funding must be checked on mainnet')
@@ -278,21 +281,68 @@ class PqbDevice:
 
     def __init__(self, transport):
         self.transport = transport
+        self._public_export_approved = False
 
     def _send(self, ins, p1=0, data=b'', what=''):
         if len(data) > 255:
             raise PqbError('APDU payload over 255 bytes')
-        resp = self.transport.exchange(bytes([CLA, ins, p1, 0, len(data)]) + bytes(data))
-        if len(resp) < 2:
-            raise PqbError('short response from the device')
-        sw = int.from_bytes(resp[-2:], 'big')
-        if sw != 0x9000:
-            raise DeviceError(sw, what)
-        return resp[:-2]
+        apdu = bytes([CLA, ins, p1, 0, len(data)]) + bytes(data)
+        for attempt in range(21):
+            resp = self.transport.exchange(apdu)
+            if len(resp) < 2:
+                raise PqbError('short response from the device')
+            sw = int.from_bytes(resp[-2:], 'big')
+            # 0x6901 means the status screen did not process this APDU; resend
+            # the identical bytes after it has had a chance to close.
+            if sw == 0x6901 and not (ins == INS_WITHDRAW and p1 == 0) and attempt < 20:
+                time.sleep(0.25)
+                continue
+            if sw != 0x9000:
+                raise DeviceError(sw, what)
+            return resp[:-2]
 
     def _stream(self, ins, p1, data, what):
         for i in range(0, len(data), CHUNK):
             self._send(ins, p1, data[i:i + CHUNK], what)
+
+    def authorize_public_export(self):
+        """Ask on device to share vault addresses and records for ten minutes."""
+        self._public_export_approved = False
+        self._send(INS_PUBLIC_EXPORT, 0, b'', 'public export authorization')
+        self._public_export_approved = True
+
+    def revoke_public_export(self):
+        """Immediately close the vault data export window."""
+        self._public_export_approved = False
+        self._send(INS_PUBLIC_EXPORT, 1, b'', 'public export revocation')
+
+    def _ensure_public_export(self):
+        if getattr(self, '_legacy_public_reads', False) or self._public_export_approved:
+            return
+        try:
+            self.authorize_public_export()
+        except DeviceError as e:
+            if e.sw != 0x6D00:
+                raise
+            # Only the exact QSB/PQB-v1 0.3.0 protocol may use the old reads.
+            self.check_app()
+            if not self._legacy_public_reads:
+                raise
+
+    def _public_send(self, ins, p1=0, data=b'', what=''):
+        # 0.3.0 has no PUBLIC_EXPORT APDU. Keep its public recovery reads usable
+        # before a firmware update erases the app's local vault records.
+        if getattr(self, '_legacy_public_reads', False):
+            return self._send(ins, p1, data, what)
+        self._ensure_public_export()
+        try:
+            return self._send(ins, p1, data, what)
+        except DeviceError as e:
+            if e.sw != 0x6A98:
+                raise
+            self._public_export_approved = False
+            self._ensure_public_export()
+            return self._send(ins, p1, data, what)
 
     # --- public data -----------------------------------------------------------------------
     def version(self):
@@ -303,10 +353,11 @@ class PqbDevice:
         return self._send(INS_NAME).decode()
 
     def check_app(self):
-        name, (_, profile) = self.app_name(), self.version()
+        name, (version, profile) = self.app_name(), self.version()
         if name != 'QSB' or profile != PROFILE.decode():
             raise PqbError('the device runs %r with profile %r, not the QSB app (%s)'
                            % (name, profile, PROFILE.decode()))
+        self._legacy_public_reads = version == '0.3.0'
 
     def capabilities(self):
         """Firmware feature bits. Older builds without this APDU report zero."""
@@ -325,14 +376,16 @@ class PqbDevice:
         out = []
         for start in range(0, COMMITMENTS, 12):
             count = min(12, COMMITMENTS - start)
-            r = self._send(INS_COMMITMENTS, 0, _u32be(v) + bytes([start, count]), 'commitments')
+            r = self._public_send(INS_COMMITMENTS, 0, _u32be(v) + bytes([start, count]),
+                                  'commitments')
             if len(r) != 20 * count:
                 raise PqbError('unexpected GET_COMMITMENTS response')
             out += [r[20 * k:20 * k + 20] for k in range(count)]
         return out
 
     def vault(self, v, display=False):
-        r = self._send(INS_VAULT, int(display), _u32be(v), 'vault')
+        send = self._send if display else self._public_send
+        r = send(INS_VAULT, int(display), _u32be(v), 'vault')
         if len(r) != 66:
             raise PqbError('unexpected GET_VAULT response')
         return {'root': r[:32], 'script_sha256': r[32:64],
@@ -343,7 +396,8 @@ class PqbDevice:
         out = b''
         while True:
             try:
-                r = self._send(INS_SCRIPT, 0, _u32be(v) + struct.pack('>H', len(out)), 'script')
+                r = self._public_send(INS_SCRIPT, 0, _u32be(v) + struct.pack('>H', len(out)),
+                                      'script')
             except DeviceError as e:
                 # A script whose length is a multiple of 250 ends with an out-of-range read.
                 if e.sw == 0x6A80 and out and len(out) % 250 == 0:
@@ -354,18 +408,19 @@ class PqbDevice:
                 return out
 
     def deposit(self, v, display=False):
-        r = self._send(INS_DEPOSIT, int(display), _u32be(v), 'deposit address')
+        send = self._send if display else self._public_send
+        r = send(INS_DEPOSIT, int(display), _u32be(v), 'deposit address')
         n = r[33]
         return {'pubkey': r[:33], 'address': r[34:34 + n].decode()}
 
     def state(self):
-        r = self._send(INS_STATE, 0, b'', 'state')
+        r = self._public_send(INS_STATE, 0, b'', 'state')
         return {'wallet_id': r[:16], 'namespace': {0: 'none', 1: 'fresh', 2: 'unknown'}[r[16]],
                 'next_v': struct.unpack('>I', r[17:21])[0], 'records': r[21], 'capacity': r[22]}
 
     def allocate(self):
         """Reserve the next vault index on the device (the user approves there)."""
-        r = self._send(INS_ALLOCATE, 0, b'', 'allocate')
+        r = self._public_send(INS_ALLOCATE, 0, b'', 'allocate')
         return {'v': struct.unpack('>I', r[:4])[0], 'root': r[4:36], 'script_sha256': r[36:68]}
 
     # --- solver data -----------------------------------------------------------------------
@@ -404,8 +459,8 @@ class PqbDevice:
         A sweep has one output, the vault's script; the device records the funding."""
         version, ins, outputs, n_out, locktime = parse_tx(tx)
         what = 'sweep' if sweep else 'refund'
-        self._send(INS_SIGN_DEPOSIT, 0, bytes([1 if sweep else 2]) + _u32be(v)
-                   + struct.pack('<II', version, locktime) + bytes([len(ins), n_out]), what)
+        self._public_send(INS_SIGN_DEPOSIT, 0, bytes([1 if sweep else 2]) + _u32be(v)
+                          + struct.pack('<II', version, locktime) + bytes([len(ins), n_out]), what)
         for txid, vout, _, seq in ins:
             prev = strip_witness(prev_txs[txid[::-1].hex()])
             self._send(INS_SIGN_DEPOSIT, 1, txid + struct.pack('<II', vout, seq), what)
@@ -431,12 +486,26 @@ class PqbDevice:
             raise PqbError('a disclosure is 8 + 9 table indices and 3 menu picks')
         if chain is None:
             raise PqbError('a chain reader is required before withdrawal disclosure')
+        # Check the previous transaction and chain before any device script
+        # read or export prompt, even when the caller did not supply a script.
+        verify_funding_on_chain(chain, prev_tx, txid, vout, expected_script)
         if expected_script is None:
             expected_script = self.script(v)
+            verify_funding_on_chain(chain, prev_tx, txid, vout, expected_script)
+        self._ensure_public_export()
+        start = (_u32be(v) + struct.pack('<I', version) + txid
+                 + struct.pack('<III', vout, seq, locktime) + bytes([n_out])
+                 + bytes(round0) + bytes(round1) + bytes(picks))
         verify_funding_on_chain(chain, prev_tx, txid, vout, expected_script)
-        self._send(INS_WITHDRAW, 0, _u32be(v) + struct.pack('<I', version) + txid
-                   + struct.pack('<III', vout, seq, locktime) + bytes([n_out]) + bytes(round0)
-                   + bytes(round1) + bytes(picks), 'withdraw')
+        try:
+            self._send(INS_WITHDRAW, 0, start, 'withdraw')
+        except DeviceError as e:
+            if e.sw != 0x6A98 or getattr(self, '_legacy_public_reads', False):
+                raise
+            self._public_export_approved = False
+            self._ensure_public_export()
+            verify_funding_on_chain(chain, prev_tx, txid, vout, expected_script)
+            self._send(INS_WITHDRAW, 0, start, 'withdraw')
         self._stream(INS_WITHDRAW, 1, strip_witness(prev_tx), 'withdraw')
         self._stream(INS_WITHDRAW, 2, outputs, 'withdraw')
         self._send(INS_WITHDRAW, 3, b'', 'withdraw')

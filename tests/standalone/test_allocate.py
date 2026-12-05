@@ -1,6 +1,8 @@
 """ALLOCATE, the first-use question, and GET_VAULT on the device."""
 
 import pytest
+
+pytestmark = pytest.mark.usefixtures("public_export")
 from application_client import fixtures as fx
 from application_client.flows import FIRST_USE, allocate, choose, dismiss, generic_review, refused, sub
 from application_client.pqb_command_sender import Errors, PqbCommandSender, Status
@@ -40,7 +42,10 @@ def test_get_vault_display(backend, device, navigator, test_name, default_screen
     client = PqbCommandSender(backend)
     allocate(backend, device, navigator, first=True)
     with client.get_vault_display(0):
-        generic_review(device, navigator, "OK", True, (test_name, default_screenshot_path))
+        choose(device, navigator, True, ("Continue", "Cancel"),
+               screen_change_before_first_instruction=False)
+        generic_review(device, navigator, "OK", True, (test_name, default_screenshot_path),
+                       screen_change_before_first_instruction=not device.is_nano)
     vault = client.unpack_vault(client.get_async_response().data)
     assert (vault.root, vault.status, vault.funded) == (fx.root(0), Status.ALLOCATED, False)
     backend.wait_for_home_screen()
@@ -51,7 +56,10 @@ def test_get_vault_display_back(backend, device, navigator, test_name, default_s
     client = PqbCommandSender(backend)
     with pytest.raises(ExceptionRAPDU) as e:
         with client.get_vault_display(7):
-            generic_review(device, navigator, "OK", False, (test_name, default_screenshot_path))
+            choose(device, navigator, True, ("Continue", "Cancel"),
+                   screen_change_before_first_instruction=False)
+            generic_review(device, navigator, "OK", False, (test_name, default_screenshot_path),
+                           screen_change_before_first_instruction=not device.is_nano)
     assert e.value.status == Errors.SW_DENY
     backend.wait_for_home_screen()
 
@@ -60,7 +68,9 @@ def test_allocate_reject(backend, device, navigator, test_name, default_screensh
     client = PqbCommandSender(backend)
     with pytest.raises(ExceptionRAPDU) as e:
         with client.allocate():
-            choose(device, navigator, True, FIRST_USE)
+            backend.wait_for_text_on_screen("First PQB")
+            choose(device, navigator, True, FIRST_USE,
+                   screen_change_before_first_instruction=False)
             backend.wait_for_text_on_screen("Create PQB")
             generic_review(device, navigator, "Create", False, (test_name, default_screenshot_path),
                            screen_change_before_first_instruction=False)
@@ -79,7 +89,9 @@ def test_allocate_used_before(backend, device, navigator, test_name, default_scr
     client = PqbCommandSender(backend)
     with pytest.raises(ExceptionRAPDU) as e:
         with client.allocate():
-            choose(device, navigator, False, FIRST_USE, sub(compare, "1_first_use"))
+            backend.wait_for_text_on_screen("First PQB")
+            choose(device, navigator, False, FIRST_USE, sub(compare, "1_first_use"),
+                   screen_change_before_first_instruction=False)
             backend.wait_for_text_on_screen("No safe history")
             dismiss(device, navigator, sub(compare, "2_no_history"), screen_change_before_first_instruction=False)
     assert e.value.status == Errors.SW_CONTINUITY
