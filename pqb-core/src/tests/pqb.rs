@@ -83,6 +83,32 @@ fn modular_arithmetic() {
     );
 }
 
+#[test]
+fn menu_scalar_multiplication_reduction_vectors() {
+    // Independent integer-arithmetic vectors for r^-1 * s mod n. The middle
+    // value requires the final Montgomery subtraction; the others do not.
+    let inv_r = N.inv(&U256([0x81, 0, 0, 0, 0, 0, 0, 0]));
+    for (scalar, expected) in [
+        (
+            "0400000000000000000000000000000000000000000000000000000000000000",
+            "693594d653594d653594d653594d65350f2e0b60c30df66be5a1d7775f7787f5",
+        ),
+        (
+            "05557bc7a8e1385835406fb42aa002e9498fcaf74f4a4fc5ac767c2107141f9f",
+            "000a95cbf762fc77c0e8af806786339e95684ef7fea151fb94308be0810c101f",
+        ),
+        (
+            "07ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "2db496d25b496d25b496d25b496d25b45cd1c821311cd3247390aba60166f1d6",
+        ),
+    ] {
+        assert_eq!(
+            N.mul(&inv_r, &U256::from_be(&h32(scalar))).to_be(),
+            h32(expected)
+        );
+    }
+}
+
 /// BIP 32 private-key derivation along hardened steps, for the BIP 85 vector.
 fn bip32_hardened(seed64: &[u8], path: &[u32]) -> [u8; 32] {
     let mut mac = hmac::Hmac::<sha2::Sha512>::new_from_slice(b"Bitcoin seed").unwrap();

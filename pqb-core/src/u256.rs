@@ -2,9 +2,9 @@
 //! (to test and lift x-coordinates) and the group order `n` (to scale menu
 //! scalars). Montgomery multiplication on eight 32-bit limbs, little-endian.
 //!
-//! Nothing here is constant-time with respect to the exponent's bit length, but
-//! every exponent used is a public constant; the operands that can be secret
-//! (menu scalars) only meet the data-independent multiplication.
+//! Exponents and operands passed to `pow`, `reduce`, `add` and `lift_x` are
+//! public. A menu scalar may enter `N.mul`; its Montgomery path has fixed
+//! iteration counts and a branchless final reduction.
 
 /// A 256-bit integer, least-significant limb first.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -152,8 +152,13 @@ impl Modulus {
         }
         let mut out = U256([0; 8]);
         out.0.copy_from_slice(&t[..8]);
-        if t[8] != 0 || !out.lt(&self.m) {
-            out = out.sub(&self.m).0;
+        // A menu scalar may be the second operand. Always subtract and select
+        // with a mask so the final reduction does not branch on that scalar.
+        let (reduced, borrow) = out.sub(&self.m);
+        let select = (t[8] != 0) as u32 | (!borrow) as u32;
+        let mask = 0u32.wrapping_sub(select);
+        for i in 0..8 {
+            out.0[i] = (out.0[i] & !mask) | (reduced.0[i] & mask);
         }
         out
     }
