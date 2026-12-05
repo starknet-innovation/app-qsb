@@ -313,14 +313,25 @@ pub fn allocate(command: Command<'_>, authorized: bool) -> Result<CommandRespons
 pub fn retire(command: Command<'_>) -> Result<CommandResponse<'_>, AppSW> {
     let v = index(command.get_data())?;
     let comm = command.into_comm();
-    if !ui::retire(comm, v) {
+    // The host can request any index. Obtain consent before reading its stored
+    // state, so a status-specific refusal cannot be used to probe allocations.
+    if !ui::authorize_retire_lookup(comm, v) {
         return Err(AppSW::Deny);
     }
     let wallet = crypto::wallet_id()?;
     let mut store = Nvm;
     let (_, mut r) = record::find(&store, &wallet, v)?.ok_or(AppSW::VaultState)?;
-    if r.state == State::Retired {
-        return Err(AppSW::VaultState);
+    let (root, script_hash) = {
+        let vault = crypto::vault(v)?;
+        (
+            vault.root::<DeviceHashes>(),
+            vault.script_hash::<DeviceHashes>(),
+        )
+    };
+    record::verify_record_derived(&r, &root, &script_hash)?;
+    record::check_retire(&r)?;
+    if !ui::retire(comm, v, &root, r.state.byte()) {
+        return Err(AppSW::Deny);
     }
     match record::namespace(&store, &wallet)? {
         Some(ns) if ns.state == NsState::Fresh => {

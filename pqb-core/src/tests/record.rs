@@ -134,6 +134,40 @@ fn allocation_high_water_mark() {
 }
 
 #[test]
+fn retire_preserves_funded_vault_until_disclosure() {
+    let mut store = MemStore::new();
+    let mut r = rec(0, State::Allocated);
+    r.funding = Some(Funding {
+        txid: [5; 32],
+        vout: 1,
+        value: 99_000,
+        sweep_input: [6; 36],
+    });
+    record::set_namespace(
+        &mut store,
+        Namespace {
+            wallet: W,
+            state: NsState::Fresh,
+            next_v: 1,
+        },
+    )
+    .unwrap();
+    record::put(&mut store, &r).unwrap();
+
+    assert_eq!(record::check_retire(&r), Err(Error::VaultState));
+    assert_eq!(record::standing(&store, &W, 0), Ok(Standing::Recorded(r)));
+
+    let unfunded = rec(1, State::Allocated);
+    assert_eq!(record::check_retire(&unfunded), Ok(()));
+    let exposed = rec(2, State::Exposed);
+    assert_eq!(record::check_retire(&exposed), Ok(()));
+    assert_eq!(
+        record::check_retire(&rec(3, State::Retired)),
+        Err(Error::VaultState)
+    );
+}
+
+#[test]
 fn corrupted_allocation_identity_is_rejected_before_funding() {
     let mut store = MemStore::new();
     let recorded = rec(7, State::Allocated);
