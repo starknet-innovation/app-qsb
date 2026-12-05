@@ -17,6 +17,7 @@ from ragger.error import ExceptionRAPDU
 # Speculos's default seed.
 WALLET_ID = bytes.fromhex("76d84aced6d909d41da0557e378886f3")
 ROOT_0 = bytes.fromhex("d2cab469997de4f1640caacdb783c9249de3d6bcc05ee449c2a8251ad1ca1229")
+DEPOSIT_INPUT = bytes(range(32)) + struct.pack("<II", 0, 0xFFFFFFFD)
 
 
 def test_reference_values():
@@ -132,8 +133,9 @@ def test_public_export_expires_without_extending_on_reads(backend, device, navig
         assert client.get_state().wallet_id == WALLET_ID
         for _ in range(3001):
             backend.send_tick()
+        # INPUT would succeed if START's session survived the grant expiry.
+        refused(Errors.SW_BAD_STATE, client.send, Ins.SIGN_DEPOSIT, 1, DEPOSIT_INPUT)
         refused(Errors.SW_PUBLIC_EXPORT_UNAUTHORIZED, client.get_state)
-        refused(Errors.SW_BAD_STATE, client.send, Ins.SIGN_DEPOSIT, 2, b"\x00")
     finally:
         backend.resume_ticker()
 
@@ -149,8 +151,9 @@ def test_review_clears_export_grant_before_blocking(backend, device, navigator):
     with client.get_vault_display(0):
         generic_review(device, navigator, "OK", True)
     backend.wait_for_home_screen()
+    # Probe the session before a refused state read can clear it as a side effect.
+    refused(Errors.SW_BAD_STATE, client.send, Ins.SIGN_DEPOSIT, 1, DEPOSIT_INPUT)
     refused(Errors.SW_PUBLIC_EXPORT_UNAUTHORIZED, client.get_state)
-    refused(Errors.SW_BAD_STATE, client.send, Ins.SIGN_DEPOSIT, 2, b"\x00")
 
 
 def test_revoking_export_aborts_unfinished_transaction_matching(backend, device, navigator):
