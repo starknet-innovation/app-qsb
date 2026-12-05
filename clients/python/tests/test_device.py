@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import os
+import threading
 import time
 import unittest
 import urllib.request
@@ -16,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from pqb import _research  # noqa: F401
+import l1run
 from pqb import bip85, grind
 from pqb.configs import get
 from pqb.chain import EsploraChain, NodeChain
@@ -479,6 +481,55 @@ class TestDisclosure(unittest.TestCase):
                              menu_pick=self.PICK, pin_nonce=123456789)
         self.assertEqual(got.raw_hex, want.raw_hex)
         self.assertIn((0x40, 0), dev.transport.log)
+
+    def test_concurrent_assemblies_keep_their_own_device_cosignatures(self):
+        local = Lock.build(get(), SEED)
+        ftx = funding_tx(local.script)
+        funding = {'txid': ftx.txid_hex, 'vout': 1, 'amount': 100_000}
+        locks = [lock_from_device(device(), 7) for _ in range(2)]
+        original_cosigner = l1run.cosig_sign
+        real_fill, real_assemble = adapter._filled, Spend.assemble
+        role = threading.local()
+        a_entered, b_filled = threading.Event(), threading.Event()
+        b_entered, a_done = threading.Event(), threading.Event()
+        overlap = []
+
+        def filled(*args):
+            result = real_fill(*args)
+            if role.name == 'B':
+                b_filled.set()
+            return result
+
+        def assemble(*args, **kwargs):
+            if role.name == 'A':
+                a_entered.set()
+                try:
+                    if not b_filled.wait(5):
+                        raise AssertionError('second disclosure did not reach assembly')
+                    overlap.append(b_entered.wait(0.2))
+                    return real_assemble(*args, **kwargs)
+                finally:
+                    a_done.set()
+            b_entered.set()
+            if not a_done.wait(5):
+                raise AssertionError('first assembly did not finish')
+            return real_assemble(*args, **kwargs)
+
+        def run(name, lock, nonce):
+            role.name = name
+            return assemble_spend(lock, funding, DEST, ftx.serialize(), chain=Chain(ftx),
+                                  selection=self.SEL, menu_pick=self.PICK, pin_nonce=nonce)
+
+        with patch.object(adapter, '_filled', filled), patch.object(Spend, 'assemble', assemble):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                first = pool.submit(run, 'A', locks[0], 123456789)
+                self.assertTrue(a_entered.wait(5))
+                second = pool.submit(run, 'B', locks[1], 123456790)
+                signed_a, signed_b = first.result(timeout=10), second.result(timeout=10)
+
+        self.assertEqual(overlap, [False])
+        self.assertNotEqual(signed_a.raw_hex, signed_b.raw_hex)
+        self.assertIs(l1run.cosig_sign, original_cosigner)
 
     def test_direct_withdraw_copies_mutable_request_before_chain_io(self):
         ftx = funding_tx(Lock.build(get(), SEED).script)
