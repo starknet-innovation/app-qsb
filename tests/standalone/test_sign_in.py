@@ -12,6 +12,7 @@ from application_client.bitcoin import bip322_sighash, hash160, p2wpkh_script, v
 from application_client.flows import RETIRE, allocate, choose, refused
 from application_client.pqb_command_sender import Errors, Ins, PqbCommandSender, Status
 from ragger.error import ExceptionRAPDU
+from ragger.navigator.navigation_scenario import NavigationScenarioData, UseCase
 
 
 def challenge(address: str, origin: str = "https://qsb.example.org") -> bytes:
@@ -48,7 +49,19 @@ def test_sign_in(backend, device, navigator, scenario_navigator, test_name):
     message = challenge(fx.deposit_address(0))
     with client.sign_in(0, message):
         authorize_sign_in(device, navigator)
-        scenario_navigator.review_approve(test_name=test_name)
+        if device.is_nano:
+            scenario_navigator.review_approve(test_name=test_name)
+        else:
+            # The choice helper may already have reached the first review
+            # screen. Compare it directly instead of waiting for another
+            # screen change that will never occur until the first swipe.
+            backend.wait_for_text_on_screen("Review message")
+            scenario = NavigationScenarioData(device, backend, UseCase.TX_REVIEW, True)
+            navigator.navigate_until_text_and_compare(
+                scenario.navigation, scenario.validation, scenario.pattern,
+                path=scenario_navigator.screenshot_path, test_case_name=test_name,
+                screen_change_before_first_instruction=False,
+            )
     check(0, message, client.get_async_response().data)
     backend.wait_for_home_screen()
 
