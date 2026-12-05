@@ -31,7 +31,7 @@ COMMITMENTS = 154
 MENU_WIDTHS = (12, 16, 16)
 CHUNK = 255
 
-INS_VERSION, INS_NAME = 0x03, 0x04
+INS_VERSION, INS_NAME, INS_CAPABILITIES = 0x03, 0x04, 0x05
 INS_COMMITMENTS, INS_VAULT, INS_SCRIPT, INS_DEPOSIT, INS_STATE = 0x10, 0x11, 0x12, 0x13, 0x14
 INS_ALLOCATE, INS_RETIRE = 0x20, 0x21
 INS_SIGN_DEPOSIT, INS_WITHDRAW, INS_REVEAL_READ, INS_MENU_POINTS = 0x30, 0x40, 0x41, 0x42
@@ -221,6 +221,18 @@ class PqbDevice:
         if name != 'QSB' or profile != PROFILE.decode():
             raise PqbError('the device runs %r with profile %r, not the QSB app (%s)'
                            % (name, profile, PROFILE.decode()))
+
+    def capabilities(self):
+        """Firmware feature bits. Older builds without this APDU report zero."""
+        try:
+            r = self._send(INS_CAPABILITIES, what='capabilities')
+        except DeviceError as e:
+            if e.sw == 0x6D00:
+                return 0
+            raise
+        if len(r) != 1:
+            raise PqbError('unexpected GET_CAPABILITIES response')
+        return r[0]
 
     def commitments(self, v):
         """The 154 commitments in root order: c[0..109], m_pin, m_round0, m_round1, q."""

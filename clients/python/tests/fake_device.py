@@ -37,9 +37,10 @@ def lift_x(x, odd):
 class FakeDevice:
     """`exchange(apdu) -> data || sw` for vault seeds {v: seed}."""
 
-    def __init__(self, seeds, approve=True):
+    def __init__(self, seeds, approve=True, capability_bits=1):
         self.locks = {v: Lock.build(get(), s) for v, s in seeds.items()}
         self.approve = approve
+        self.capability_bits = capability_bits
         self.authorized = None
         self.records = {}         # v -> digest of the recorded disclosure
         self.session = None
@@ -66,6 +67,10 @@ class FakeDevice:
             return bytes([0, 2, 0]) + b'PQB-v1'
         if ins == 0x04:
             return b'QSB'
+        if ins == 0x05:
+            if self.capability_bits is None:
+                raise _Sw(0x6D00)  # Previous firmware did not expose capabilities.
+            return bytes([self.capability_bits])
         if ins == 0x10:
             _, lock = self._lock(data)
             start, count = data[4], data[5]

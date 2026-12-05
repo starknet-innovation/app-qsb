@@ -102,6 +102,7 @@ impl From<pqb_core::error::Error> for AppSW {
 pub enum Instruction {
     GetVersion,
     GetAppName,
+    GetCapabilities,
     GetCommitments,
     GetVault { display: bool },
     GetScript,
@@ -124,6 +125,7 @@ impl TryFrom<ApduHeader> for Instruction {
         match (h.ins, h.p1, h.p2) {
             (0x03, 0, 0) => Ok(Instruction::GetVersion),
             (0x04, 0, 0) => Ok(Instruction::GetAppName),
+            (0x05, 0, 0) => Ok(Instruction::GetCapabilities),
             (0x10, 0, 0) => Ok(Instruction::GetCommitments),
             (0x11, 0 | 1, 0) => Ok(Instruction::GetVault { display: h.p1 == 1 }),
             (0x12, 0, 0) => Ok(Instruction::GetScript),
@@ -140,7 +142,7 @@ impl TryFrom<ApduHeader> for Instruction {
                 .ok_or(AppSW::WrongP1P2),
             (0x41, 0..=4, 0) => Ok(Instruction::RevealRead { chunk: h.p1 }),
             (0x42, 0..=2, 0) => Ok(Instruction::MenuPoints { op: h.p1 }),
-            (0x03 | 0x04 | 0x10..=0x14 | 0x20 | 0x21 | 0x30 | 0x31 | 0x40..=0x42, _, _) => {
+            (0x03..=0x05 | 0x10..=0x14 | 0x20 | 0x21 | 0x30 | 0x31 | 0x40..=0x42, _, _) => {
                 Err(AppSW::WrongP1P2)
             }
             _ => Err(AppSW::InsNotSupported),
@@ -335,6 +337,15 @@ fn handle<'a>(
         Instruction::GetAppName => {
             let mut response = command.into_response();
             response.append(b"QSB")?;
+            Ok(response)
+        }
+        Instruction::GetCapabilities => {
+            if !command.get_data().is_empty() {
+                return Err(AppSW::WrongDataLength);
+            }
+            let mut response = command.into_response();
+            // Bit 0: GET_VAULT verifies stored record hashes against seed-derived values.
+            response.append(&[0x01])?;
             Ok(response)
         }
         Instruction::GetCommitments => vault::get_commitments(command),

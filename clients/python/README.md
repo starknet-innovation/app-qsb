@@ -27,6 +27,18 @@ differs from that commit's.
 refuses to be funded anywhere else, since a disclosure on a test network would
 use up that mainnet vault's one disclosure.
 
+**Before funding.** `lock_from_device` can read a lock even when its vault is
+unallocated or already used, because that is useful for recovery. Call
+`lock.assert_fundable('main')` at the point of funding: it displays the vault on
+the device and refuses unless the device still reports the same script, an
+allocated vault and no recorded funding. This check does not establish that the
+script has never been paid on chain; the funding wallet must check that too.
+Funding also requires firmware that advertises the stored vault identity check;
+older builds with the same version number are refused. Before updating the app,
+withdraw every funded vault: updating erases its records and leaves only the
+emergency withdrawal path. After updating, use a fresh seed or BIP-39
+passphrase for new funding.
+
 ## Test
 
 ```bash

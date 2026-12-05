@@ -24,6 +24,14 @@ def test_app_name(backend):
     assert PqbCommandSender(backend).get_app_name() == "QSB"
 
 
+def test_capabilities(backend):
+    client = PqbCommandSender(backend)
+    assert client.send(Ins.GET_CAPABILITIES).data == b"\x01"
+    with pytest.raises(ExceptionRAPDU) as e:
+        client.send(Ins.GET_CAPABILITIES, 0, b"\x00")
+    assert e.value.status == Errors.SW_WRONG_DATA_LENGTH
+
+
 def test_app_mainmenu(device, navigator, test_name, default_screenshot_path):
     if device.is_nano:
         instructions = [NavInsID.RIGHT_CLICK, NavInsID.RIGHT_CLICK]
@@ -43,6 +51,7 @@ def test_app_mainmenu(device, navigator, test_name, default_screenshot_path):
         (CLA, 0x50, 0, Errors.SW_INS_NOT_SUPPORTED),
         (CLA, Ins.GET_VERSION, 1, Errors.SW_WRONG_P1P2),
         (CLA, Ins.GET_APP_NAME, 1, Errors.SW_WRONG_P1P2),
+        (CLA, Ins.GET_CAPABILITIES, 1, Errors.SW_WRONG_P1P2),
         (CLA, Ins.GET_COMMITMENTS, 1, Errors.SW_WRONG_P1P2),
         (CLA, Ins.GET_VAULT, 2, Errors.SW_WRONG_P1P2),
         (CLA, Ins.GET_SCRIPT, 1, Errors.SW_WRONG_P1P2),

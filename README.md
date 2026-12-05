@@ -99,6 +99,11 @@ need a host that keeps the vault directory and can reach the chain:
 | Vault directory: `origin.json`, `journal.jsonl`, `SPENT-DO-NOT-REUSE` | Its own NVM records instead | Keep them, written before broadcast |
 | Restoration: `RESTORED-SPEND-STATE-UNKNOWN`, chain check, typed attestation, `restore-unlocked` | A seed without history gets no allocation; one withdrawal per vault on the emergency path | Run the BIP's restore flow before using the emergency path |
 
+Funding attempts across wallets need a shared, durable reservation. Record
+pending and signed but unbroadcast transactions before another wallet can fund
+the same vault. A chain scan cannot see unbroadcast attempts, and the vault
+permits only one disclosure.
+
 Neither client in this repository implements the host side yet, so a wallet
 built on them is derivation-compatible only. Within one install's history the
 device fails closed on its own side: it never releases a second, different
