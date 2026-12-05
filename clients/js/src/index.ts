@@ -46,3 +46,4 @@ export {
   type Withdrawal,
 } from "./pqb.js";
 export { parseTx, serializeTx, stripWitness, txidOf, type Tx, type TxInput, type TxOutput } from "./tx.js";
+export { assertConfirmedUnspentFunding, bitcoinCoreChain, type ChainReader } from "./chain.js";

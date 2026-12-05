@@ -268,25 +268,37 @@ def unsigned_tx(funding, outputs, locktime=0, version=2, sequence=0xFFFFFFFF, pi
     return tx.serialize_without_witness()
 
 
-def assemble_spend(lock, funding, outputs, funding_tx, selection=None, menu_pick=None, **kw):
+def assemble_spend(lock, funding, outputs, funding_tx, selection=None, menu_pick=None,
+                   chain=None, **kw):
     """`Spend.assemble` for a device-held lock. The device shows the destinations and fee and
     discloses after the user approves; `funding_tx` (raw, hex or bytes) is the transaction that
-    created the vault output, which the device checks against the outpoint and its own script.
+    created the vault output. `chain` is a trusted pqb NodeChain or EsploraChain; the
+    client checks that exact output is confirmed and unspent on mainnet before disclosure.
 
     `selection`, `menu_pick` and the remaining keywords (`pin_nonce`, `hash_pick`, `puzzle_keys`,
     `locktime`, `sequence`, `version`, `oracle`) are `Spend.assemble`'s."""
     import l1run
     if kw.get('n_in', 0) != 0:
         raise VaultError('a device-held vault is spent by a one-input transaction')
-    selection = selection or l1run.default_subsets(lock._res['params'])
-    menu_pick = dict(menu_pick or {})
+    # One immutable request must drive both the device disclosure and pqb's final assembly.
+    # The chain lookup can block while a caller changes lists, dictionaries or bytearrays.
+    funding = copy.deepcopy(funding)
+    outputs = [(int(amount), bytes(script)) for amount, script in outputs]
+    selection = [list(row) for row in
+                 (selection or l1run.default_subsets(lock._res['params']))]
+    menu_pick = copy.deepcopy(menu_pick or {})
+    kw = dict(kw)
+    for key in ('hash_pick', 'puzzle_keys', '_fault_inject'):
+        if key in kw:
+            kw[key] = copy.deepcopy(kw[key])
     picks = [menu_pick.get('pin', 0), menu_pick.get(0, 0), menu_pick.get(1, 0)]
     t = unsigned_tx(funding, outputs, **{k: kw[k] for k in
                                          ('locktime', 'version', 'sequence', 'pin_nonce')
                                          if k in kw})
     raw = bytes.fromhex(funding_tx) if isinstance(funding_tx, str) else bytes(funding_tx)
     disclosure = lock.device.withdraw(lock.device_index, t, raw, list(selection[0]),
-                                      list(selection[1]), picks)
+                                      list(selection[1]), picks, chain=chain,
+                                      expected_script=lock.script)
     res, cosign = _filled(lock, selection, picks, disclosure)
     filled = DeviceLock(lock.config, res, lock.device, lock.device_index)
 

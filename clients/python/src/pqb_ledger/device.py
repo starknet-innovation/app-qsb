@@ -21,7 +21,9 @@ import hashlib
 import json
 import struct
 import urllib.request
+from decimal import Decimal, InvalidOperation
 
+from pqb.chain import EsploraChain, NodeChain
 from pqb.errors import PqbError
 
 CLA = 0xE0
@@ -164,6 +166,90 @@ def parse_tx(raw):
 
 def sha256d(b):
     return hashlib.sha256(hashlib.sha256(b).digest()).digest()
+
+
+def _confirmed_unspent_output(chain, txid, vout, script):
+    """One current output query: Core includes mempool spends; Esplora lists live UTXOs."""
+    if isinstance(chain, NodeChain):
+        got = chain.node.call('gettxout', txid, vout, 'true')
+        if got is None:
+            return None
+        if not isinstance(got, dict) or type(got.get('coinbase')) is not bool or got['coinbase']:
+            raise PqbError('Bitcoin Core returned an invalid funding output')
+        spk = got.get('scriptPubKey')
+        if not isinstance(spk, dict) or not isinstance(spk.get('hex'), str):
+            raise PqbError('Bitcoin Core returned an invalid funding script')
+        try:
+            decoded = bytes.fromhex(spk['hex'])
+            value = got.get('value')
+            if type(value) not in (int, float):
+                raise ValueError('non-numeric amount')
+            sats = Decimal(str(value)) * 100_000_000
+            if not sats.is_finite() or sats != sats.to_integral_value():
+                raise ValueError('fractional satoshi amount')
+            sats = int(sats)
+        except (ValueError, InvalidOperation) as e:
+            raise PqbError('Bitcoin Core returned an invalid funding output') from e
+        return {'txid': txid, 'vout': vout, 'value': sats, 'script': decoded,
+                'confirmations': got.get('confirmations')}
+    if isinstance(chain, EsploraChain):
+        # /scripthash/.../utxo reports live chain+mempool UTXOs and funding status together.
+        rows = chain.utxos(script)
+        matches = [row for row in rows if isinstance(row, dict)
+                   and row.get('txid') == txid and row.get('vout') == vout]
+        if len(matches) != 1:
+            return None
+        row = matches[0]
+        return {'txid': txid, 'vout': vout, 'value': row.get('value'), 'script': script,
+                'confirmations': 1 if type(row.get('height')) is int and row['height'] > 0 else 0}
+    lookup = getattr(chain, 'confirmed_unspent_output', None)
+    if not callable(lookup):
+        raise PqbError('a chain reader with an atomic mempool-aware output lookup is required')
+    return lookup(txid, vout, script)
+
+
+def verify_funding_on_chain(chain, prev_tx, txid, vout, expected_script):
+    """Require pqb's trusted mainnet chain backend to report this exact confirmed UTXO."""
+    if chain is None or not callable(getattr(chain, 'network', None)):
+        raise PqbError('a chain reader is required before withdrawal disclosure')
+    raw = strip_witness(prev_tx)
+    if sha256d(raw) != txid:
+        raise PqbError('the previous transaction does not match the withdrawal outpoint')
+    _, inputs, outputs, count, _ = parse_tx(raw)
+    # pqb's NodeChain and EsploraChain do not expose a common trusted tip height,
+    # so their height-only UTXO rows cannot establish coinbase maturity.
+    if len(inputs) == 1 and inputs[0][0] == bytes(32) and inputs[0][1] == 0xFFFFFFFF:
+        raise PqbError('coinbase funding is unsupported: maturity cannot be verified')
+    if not 0 <= vout < count:
+        raise PqbError('the withdrawal outpoint is absent from the previous transaction')
+    pos = 0
+    for i in range(count):
+        if pos + 8 > len(outputs):
+            raise PqbError('malformed previous transaction output')
+        amount = struct.unpack_from('<Q', outputs, pos)[0]
+        n, pos = _varint(outputs, pos + 8)
+        script = outputs[pos:pos + n]
+        if len(script) != n:
+            raise PqbError('malformed previous transaction output')
+        pos += n
+        if i == vout:
+            break
+    if script != expected_script:
+        raise PqbError('the funding output does not pay this vault script')
+    if chain.network() != 'main':
+        raise PqbError('withdrawal funding must be checked on mainnet')
+    txid_hex = txid[::-1].hex()
+    out = _confirmed_unspent_output(chain, txid_hex, vout, script)
+    if not (
+        isinstance(out, dict) and out.get('txid') == txid_hex
+        and type(out.get('vout')) is int and out['vout'] == vout
+        and type(out.get('value')) is int and out['value'] == amount
+        and isinstance(out.get('script'), (bytes, bytearray, memoryview))
+        and bytes(out['script']) == script
+        and type(out.get('confirmations')) is int and out['confirmations'] >= 1
+    ):
+        raise PqbError('the funding outpoint is not a confirmed, unspent output '
+                       'with the expected script and amount')
 
 
 class Disclosure:
@@ -329,15 +415,25 @@ class PqbDevice:
         return [self._send(INS_SIGN_DEPOSIT, 5, bytes([i]), what) for i in range(len(ins))]
 
     # --- the one disclosure ----------------------------------------------------------------
-    def withdraw(self, v, tx, prev_tx, round0, round1, picks):
+    def withdraw(self, v, tx, prev_tx, round0, round1, picks, chain=None,
+                 expected_script=None):
         """Disclose vault v's secrets for the withdrawal `tx` (one input, the vault output; its
         scriptSig empty). The user reviews the destinations and fee on the device first."""
+        tx, prev_tx = bytes(tx), bytes(prev_tx)
+        round0, round1, picks = bytes(round0), bytes(round1), bytes(picks)
+        if expected_script is not None:
+            expected_script = bytes(expected_script)
         version, ins, outputs, n_out, locktime = parse_tx(tx)
         if len(ins) != 1 or ins[0][2]:
             raise PqbError('a PQB withdrawal has one input, with an empty scriptSig')
         txid, vout, _, seq = ins[0]
         if len(round0) != 8 or len(round1) != 9 or len(picks) != 3:
             raise PqbError('a disclosure is 8 + 9 table indices and 3 menu picks')
+        if chain is None:
+            raise PqbError('a chain reader is required before withdrawal disclosure')
+        if expected_script is None:
+            expected_script = self.script(v)
+        verify_funding_on_chain(chain, prev_tx, txid, vout, expected_script)
         self._send(INS_WITHDRAW, 0, _u32be(v) + struct.pack('<I', version) + txid
                    + struct.pack('<III', vout, seq, locktime) + bytes([n_out]) + bytes(round0)
                    + bytes(round1) + bytes(picks), 'withdraw')
